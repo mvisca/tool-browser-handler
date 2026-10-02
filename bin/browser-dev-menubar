@@ -1,0 +1,198 @@
+"""Icono de browser-dev en la barra de menús de macOS (PyObjC). Lo arranca el LaunchAgent de install.sh.
+
+Barra:  icono atenuado = ningún puerto de depuración abierto · icono + "brave :9222" = el propio activo (navegador y puerto)
+        triángulo + "EXPUESTO" = algún navegador escucha fuera de loopback (propio o ajeno)
+Menú:   estado del propio (pid, dirección, versión, pestañas), otros navegadores con puerto abierto,
+        sesiones de Claude Code vivas, perfiles guardados (tamaño), Iniciar (submenú con los navegadores
+        instalados) / Detener, Limpiar perfiles (submenú de confirmación), ver log, salir.
+Fuente única de verdad: `browser-dev status --json`, consultado cada POLL segundos.
+"""
+import json
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+try:
+    import objc
+    from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSImage, NSMenu,
+                        NSMenuItem, NSStatusBar, NSVariableStatusItemLength, NSWorkspace)
+    from Foundation import NSObject, NSRunLoop, NSRunLoopCommonModes, NSTimer, NSURL
+except ImportError:
+    sys.exit("browser-dev-menubar: falta PyObjC; ejecuta install.sh")
+
+CLI = str(Path(__file__).resolve().parent / "browser-dev")
+LOG = Path.home() / ".local/state/browser-dev/browser.log"
+POLL = 2.0
+
+
+def read_status():
+    try:
+        out = subprocess.run([CLI, "status", "--json"], capture_output=True, text=True, timeout=5).stdout
+        return json.loads(out)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def symbol(name, desc):
+    img = NSImage.imageWithSystemSymbolName_accessibilityDescription_(name, desc)
+    img.setTemplate_(True)
+    return img
+
+
+class Bar(NSObject):
+    def init(self):
+        self = objc.super(Bar, self).init()
+        self.state, self.busy = None, False
+        self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
+        self.menu = NSMenu.alloc().init()
+        self.menu.setAutoenablesItems_(False)
+        self.item.setMenu_(self.menu)
+        self.timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(POLL, self, "tick:", None, True)
+        NSRunLoop.currentRunLoop().addTimer_forMode_(self.timer, NSRunLoopCommonModes)
+        self.tick_(None)
+        return self
+
+    def tick_(self, _):
+        state = read_status()
+        if state != self.state:
+            self.state = state
+            self.rebuild()
+
+    # --- acciones (el CLI puede tardar hasta 20 s en start: fuera del hilo principal)
+    @objc.python_method
+    def run_cli(self, *args):
+        self.busy = True
+        self.rebuild()
+
+        def work():
+            subprocess.run([CLI, *args], capture_output=True, timeout=60)
+            self.busy = False
+            self.performSelectorOnMainThread_withObject_waitUntilDone_("tick:", None, False)
+            self.performSelectorOnMainThread_withObject_waitUntilDone_("redraw:", None, False)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def redraw_(self, _):
+        self.rebuild()
+
+    def start_(self, sender):
+        self.run_cli("start", sender.representedObject())
+
+    def stop_(self, _):
+        self.run_cli("stop")
+
+    def clean_(self, sender):
+        name = sender.representedObject()
+        self.run_cli("clean", *([name] if name else []))
+
+    def log_(self, _):
+        if LOG.exists():
+            NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(LOG)))
+
+    def quit_(self, _):
+        NSApplication.sharedApplication().terminate_(None)
+
+    # --- menú
+    @objc.python_method
+    def add(self, title, action=None, enabled=True):
+        it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, action, "")
+        if action:
+            it.setTarget_(self)
+        it.setEnabled_(bool(action) and enabled)
+        self.menu.addItem_(it)
+        return it
+
+    @objc.python_method
+    def rebuild(self):
+        s, m, btn = self.state, self.menu, self.item.button()
+        m.removeAllItems()
+        if s is None:
+            btn.setImage_(symbol("questionmark.circle", "browser-dev sin estado"))
+            btn.setTitle_("")
+            self.add("browser-dev: no se pudo leer el estado")
+            m.addItem_(NSMenuItem.separatorItem())
+            self.add("Salir", "quit:")
+            return
+
+        own, others, exposed = s["own"], s["others"], s["exposed"]
+        if exposed:
+            btn.setImage_(symbol("exclamationmark.triangle.fill", "puerto expuesto"))
+            btn.setTitle_(" EXPUESTO")
+        elif own or others:
+            btn.setImage_(symbol("ladybug.fill", "puerto de depuración abierto"))
+            ports = [a.rpartition(":")[2] for a in (own["addrs"] if own else [])] + \
+                    [o["addr"].rpartition(":")[2] for o in others]
+            btn.setTitle_((f" {own['name']}" if own else "") + " :" + " :".join(dict.fromkeys(ports)))
+        else:
+            btn.setImage_(symbol("ladybug", "sin puertos de depuración"))
+            btn.setTitle_("")
+        try:
+            btn.setAppearsDisabled_(not (own or others))
+        except AttributeError:
+            pass
+
+        if own:
+            self.add(f"{own['name']} activo · pid {own['pid']}")
+            self.add(f"   {', '.join(own['addrs'])} · {own['browser'] or '?'} · {own['tabs']} pestañas")
+        else:
+            self.add(f"browser-dev parado (puerto {s['port']})")
+        if others:
+            m.addItem_(NSMenuItem.separatorItem())
+            self.add("Otros con puerto de depuración")
+            for o in others:
+                mark = "⚠ EXPUESTO · " if o["exposed"] else ""
+                self.add(f"   {mark}{o['name']} · pid {o['pid']} · {o['addr']}")
+        m.addItem_(NSMenuItem.separatorItem())
+        sessions = s["sessions"]
+        n = len(sessions)
+        self.add(f"Sesiones de Claude Code: {n}" if n else "Sin sesiones de Claude Code")
+        for x in sessions:
+            self.add(f"   {Path(x['cwd']).name or x['cwd']} · pid {x['pid']}")
+        profiles = s["profiles"]
+        if profiles:
+            total = sum(p["kb"] for p in profiles) // 1024
+            self.add(f"Perfiles guardados: {len(profiles)} · {total} MB")
+            for p in profiles:
+                self.add(f"   {p['name']} · {p['kb'] // 1024} MB")
+        else:
+            self.add("Sin perfiles guardados")
+        m.addItem_(NSMenuItem.separatorItem())
+        if self.busy:
+            self.add("Trabajando…")
+        elif own:
+            self.add("Detener", "stop:")
+        elif not s["installed"]:
+            self.add("Ningún navegador soportado instalado")
+        else:
+            start = self.add("Iniciar")
+            start.setEnabled_(True)
+            sub = NSMenu.alloc().init()
+            for name in s["installed"]:
+                it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
+                    name.capitalize() + ("  (por defecto)" if name == s["default"] else ""), "start:", "")
+                it.setTarget_(self)
+                it.setRepresentedObject_(name)
+                sub.addItem_(it)
+            start.setSubmenu_(sub)
+        if profiles and not self.busy:
+            clean = self.add("Limpiar perfiles")
+            clean.setEnabled_(True)
+            sub = NSMenu.alloc().init()
+            for name, title in [(None, "Confirmar: borrar todos" + (" (cierra el navegador)" if own else ""))] + \
+                               [(p["name"], f"Solo {p['name']}") for p in profiles]:
+                it = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(title, "clean:", "")
+                it.setTarget_(self)
+                it.setRepresentedObject_(name)
+                sub.addItem_(it)
+            clean.setSubmenu_(sub)
+        self.add("Ver log", "log:", enabled=LOG.exists())
+        m.addItem_(NSMenuItem.separatorItem())
+        self.add("Salir del icono", "quit:")
+
+
+if __name__ == "__main__":
+    app = NSApplication.sharedApplication()
+    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)   # sin icono en el Dock
+    bar = Bar.alloc().init()
+    app.run()

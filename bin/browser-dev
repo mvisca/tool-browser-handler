@@ -1,0 +1,325 @@
+#!/bin/bash
+# Navegador de desarrollo con CDP (Chrome, Brave o Chromium), perfil aparte por navegador, solo 127.0.0.1. Uso:
+#   browser-dev start [navegador]   lanza (si ya corre uno, muestra el estado)
+#   browser-dev stop                cierra por PID (no toca los navegadores normales)
+#   browser-dev status [--json]     estado propio + cualquier otro navegador con puerto de depuración abierto
+#   browser-dev use [navegador]     muestra o fija el navegador por defecto
+#   browser-dev list                navegadores soportados y cuáles están instalados
+#   browser-dev log [n]             últimas líneas del log del navegador
+#   browser-dev clean [navegador]   borra el perfil de ese navegador, o todos (cierra antes el que lo use)
+#   browser-dev sessions            sesiones de Claude Code registradas (las vivas)
+#   browser-dev -h | --help         esta ayuda
+# Hooks de Claude Code (leen el JSON del hook por stdin):
+#   browser-dev session-start       registra la sesión
+#   browser-dev session-end         la quita; si era la última (y no fue /clear): stop + clean, en segundo plano
+# Navegadores: chrome · brave · chromium. Por defecto: el de `use`, si no el primero instalado en ese orden.
+# Salida de status: 0 activo · 3 parado · 2 hay un puerto expuesto fuera de loopback (propio o ajeno).
+# Variables: BROWSER_DEV_PORT (9222), BROWSER_DEV (navegador), BROWSER_DEV_BIN (binario explícito).
+set -euo pipefail
+PORT="${BROWSER_DEV_PORT:-9222}"
+DATA="$HOME/.local/share/browser-dev"
+STATE_DIR="$HOME/.local/state/browser-dev"
+PIDFILE="$STATE_DIR/pid"          # "<pid> <navegador>"
+DEFAULT_FILE="$STATE_DIR/browser"
+LOG="$STATE_DIR/browser.log"
+SESSIONS="$STATE_DIR/sessions"   # un fichero por sesión de Claude Code: "<pid de claude> <cwd>"
+REAP_GRACE=5                     # s de espera tras la última sesión (cubre un reinicio rápido)
+CDP="http://127.0.0.1:$PORT"
+BROWSERS="chrome brave chromium"
+
+say() { echo "browser-dev: $*"; }
+die() { echo "browser-dev: $*" >&2; exit 1; }
+
+# Binario de un navegador: app de macOS en /Applications o ~/Applications, si no un comando en PATH (Linux).
+bin_of() {
+  local app cmds a c
+  case "$1" in
+    chrome)   app="Google Chrome.app/Contents/MacOS/Google Chrome"; cmds="google-chrome google-chrome-stable" ;;
+    brave)    app="Brave Browser.app/Contents/MacOS/Brave Browser"; cmds="brave-browser brave" ;;
+    chromium) app="Chromium.app/Contents/MacOS/Chromium";           cmds="chromium chromium-browser" ;;
+    *) return 1 ;;
+  esac
+  for a in "/Applications/$app" "$HOME/Applications/$app"; do [ -x "$a" ] && { echo "$a"; return 0; }; done
+  for c in $cmds; do command -v "$c" 2>/dev/null && return 0; done
+  return 1
+}
+
+default_browser() {
+  local b
+  b="${BROWSER_DEV:-$(cat "$DEFAULT_FILE" 2>/dev/null || true)}"
+  [ -n "$b" ] && { echo "$b"; return 0; }
+  for b in $BROWSERS; do bin_of "$b" >/dev/null && { echo "$b"; return 0; }; done
+  return 1
+}
+
+profile_of() { echo "$DATA/$1"; }
+
+# "<pid> <navegador>" solo si sigue vivo y es el navegador con nuestro perfil (evita PID reciclado).
+own() {
+  local pid b
+  [ -f "$PIDFILE" ] && read -r pid b <"$PIDFILE" || return 1
+  [ -n "${b:-}" ] || return 1
+  ps -p "$pid" -ww -o command= 2>/dev/null | grep -qF -- "--user-data-dir=$(profile_of "$b")" || return 1
+  echo "$pid $b"
+}
+
+# Procesos principales (sin --type=, que son helpers) lanzados con --remote-debugging-port.
+debug_pids() {
+  ps -axww -o pid=,command= | grep -- '--remote-debugging-port' | grep -v -- '--type=' \
+    | grep -v grep | awk '{print $1}' || true
+}
+
+listen_addrs() { lsof -nP -a -p "$1" -iTCP -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' || true; }
+
+is_loopback() {
+  case "${1%:*}" in 127.*|"[::1]"|localhost) return 0 ;; *) return 1 ;; esac
+}
+
+proc_name() { basename "$(ps -p "$1" -o comm= 2>/dev/null)"; }
+
+json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+
+status() {
+  local fmt="${1:-text}" own_pid="" own_b="" exposed=0 own_exposed=0 others="" first=1 pid addrs="" a ver="" tabs=0 b
+  read -r own_pid own_b <<< "$(own || true)"
+  if [ -n "$own_pid" ]; then
+    addrs=$(listen_addrs "$own_pid")
+    for a in $addrs; do is_loopback "$a" || { exposed=1; own_exposed=1; }; done
+    ver=$(curl -sf --max-time 1 "$CDP/json/version" | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p' || true)
+    tabs=$(curl -sf --max-time 1 "$CDP/json/list" | grep -c '"type": *"page"' || true)
+  fi
+  for pid in $(debug_pids); do
+    [ "$pid" = "$own_pid" ] && continue
+    for a in $(listen_addrs "$pid"); do
+      is_loopback "$a" || exposed=1
+      others="$others$pid $(is_loopback "$a" && echo loopback || echo EXPUESTO) $a $(proc_name "$pid" | tr ' ' '_')
+"
+    done
+  done
+
+  if [ "$fmt" = json ]; then
+    printf '{"port":%s,"default":%s,"exposed":%s,"installed":[' "$PORT" \
+      "$(json_str "$(default_browser || true)")" "$([ $exposed = 1 ] && echo true || echo false)"
+    first=1
+    for b in $BROWSERS; do bin_of "$b" >/dev/null || continue; [ $first = 1 ] || printf ','; first=0; json_str "$b"; done
+    printf '],"own":'
+    if [ -n "$own_pid" ]; then
+      printf '{"pid":%s,"name":%s,"profile":%s,"addrs":[' "$own_pid" "$(json_str "$own_b")" \
+        "$(json_str "$(profile_of "$own_b")")"
+      first=1; for a in $addrs; do [ $first = 1 ] || printf ','; first=0; json_str "$a"; done
+      printf '],"browser":%s,"tabs":%s}' "$(json_str "$ver")" "${tabs:-0}"
+    else
+      printf 'null'
+    fi
+    printf ',"others":['
+    first=1
+    while read -r pid kind a name; do
+      [ -n "$pid" ] || continue
+      [ $first = 1 ] || printf ','; first=0
+      printf '{"pid":%s,"addr":%s,"name":%s,"exposed":%s}' "$pid" "$(json_str "$a")" \
+        "$(json_str "${name//_/ }")" "$([ "$kind" = EXPUESTO ] && echo true || echo false)"
+    done <<< "$others"
+    printf '],"sessions":['
+    first=1
+    while read -r id pid cwd; do
+      [ -n "$id" ] || continue
+      [ $first = 1 ] || printf ','; first=0
+      printf '{"id":%s,"pid":%s,"cwd":%s}' "$(json_str "$id")" "$pid" "$(json_str "$cwd")"
+    done <<< "$(live_sessions)"
+    printf '],"profiles":['
+    first=1
+    while read -r name kb; do
+      [ -n "$name" ] || continue
+      [ $first = 1 ] || printf ','; first=0
+      printf '{"name":%s,"kb":%s}' "$(json_str "$name")" "$kb"
+    done <<< "$(profiles)"
+    printf ']}\n'
+  else
+    if [ -n "$own_pid" ]; then
+      say "activo · $own_b · pid $own_pid · ${addrs//$'\n'/ } · ${ver:-?} · $tabs pestañas"
+      echo "  perfil: $(profile_of "$own_b")"
+    else
+      say "parado (puerto $PORT · por defecto: $(default_browser || echo ninguno instalado))"
+    fi
+    while read -r pid kind a name; do
+      [ -n "$pid" ] || continue
+      if [ "$kind" = EXPUESTO ]; then
+        echo "  ⚠ ajeno EXPUESTO A LA RED: pid $pid (${name//_/ }) escucha en $a"
+      else
+        echo "  · ajeno: pid $pid (${name//_/ }) escucha en $a"
+      fi
+    done <<< "$others"
+    [ $own_exposed = 1 ] && echo "  ⚠ el propio escucha fuera de loopback"
+    echo "  sesiones de Claude Code: $(live_sessions | grep -c . || true) · perfiles: $(profiles | awk '{printf "%s%s (%d MB)", (NR>1 ? ", " : ""), $1, $2/1024} END {if (!NR) printf "ninguno"}')"
+  fi
+  [ $exposed = 1 ] && return 2
+  [ -n "$own_pid" ] && return 0
+  return 3
+}
+
+start() {
+  local b bin profile pid i a
+  if own >/dev/null; then status; return 0; fi
+  b="${1:-$(default_browser)}" || die "no hay ningún navegador soportado instalado ($BROWSERS)"
+  case " $BROWSERS " in *" $b "*) ;; *) die "navegador desconocido: $b (opciones: $BROWSERS)" ;; esac
+  bin="${BROWSER_DEV_BIN:-$(bin_of "$b" || true)}"
+  [ -n "$bin" ] && [ -x "$bin" ] || die "$b no está instalado"
+  if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    die "el puerto $PORT ya está ocupado: $(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN | tail -n +2 | awk '{print $1" pid "$2" "$9}')"
+  fi
+  profile=$(profile_of "$b")
+  mkdir -p "$profile" "$STATE_DIR"
+  # Sin --remote-debugging-address: enlaza a 127.0.0.1. nohup + disown: sobrevive al shell.
+  # --user-data-dir propio es obligatorio desde Chromium 136 (con el perfil por defecto se ignora el puerto).
+  # --use-mock-keychain (macOS): el perfil dev no lee ni escribe el llavero del usuario.
+  nohup "$bin" \
+    --remote-debugging-port="$PORT" \
+    --user-data-dir="$profile" \
+    --no-first-run --no-default-browser-check \
+    $([ "$(uname)" = Darwin ] && echo --use-mock-keychain) \
+    >"$LOG" 2>&1 </dev/null &
+  pid=$!
+  disown "$pid" 2>/dev/null || true
+  echo "$pid $b" >"$PIDFILE"
+  for i in $(seq 1 40); do
+    curl -sf --max-time 1 "$CDP/json/version" >/dev/null && break
+    kill -0 "$pid" 2>/dev/null || die "$b terminó al arrancar; ver: browser-dev log"
+    sleep 0.5
+  done
+  curl -sf --max-time 1 "$CDP/json/version" >/dev/null || { stop >/dev/null; die "CDP no respondió en 20 s; ver: browser-dev log"; }
+  for a in $(listen_addrs "$pid"); do
+    is_loopback "$a" || { stop >/dev/null; die "escuchaba en $a (fuera de loopback); cerrado"; }
+  done
+  status || true
+}
+
+stop() {
+  local pid b i
+  read -r pid b <<< "$(own || true)"
+  [ -n "$pid" ] || { rm -f "$PIDFILE"; say "parado"; return 0; }
+  kill -TERM "$pid" 2>/dev/null || true
+  for i in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+  rm -f "$PIDFILE"
+  say "parado ($b, pid $pid)"
+}
+
+# "<nombre> <KB>" por perfil guardado.
+profiles() {
+  local d
+  for d in "$DATA"/*/; do
+    [ -d "$d" ] || continue
+    echo "$(basename "$d") $(du -sk "$d" 2>/dev/null | awk '{print $1}')"
+  done
+}
+
+clean() {
+  local names="${1:-}" n pid b kb freed=0
+  [ -n "$names" ] || names=$(profiles | awk '{print $1}')
+  [ -n "$names" ] || { say "no hay perfiles"; return 0; }
+  read -r pid b <<< "$(own || true)"
+  for n in $names; do
+    case "$n" in */*|.*|"") die "nombre de perfil inválido: $n" ;; esac
+    [ -d "$DATA/$n" ] || { say "no existe el perfil $n"; continue; }
+    [ "$n" = "${b:-}" ] && stop >/dev/null
+    kb=$(du -sk "$DATA/$n" | awk '{print $1}')
+    rm -rf "${DATA:?}/$n"
+    freed=$((freed + kb))
+    say "perfil $n borrado ($((kb / 1024)) MB)"
+  done
+}
+
+# --- sesiones de Claude Code (hooks SessionStart / SessionEnd)
+hook_field() { printf '%s' "$2" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" | head -1; }
+
+# El proceso `claude` del que cuelga el hook (el hook corre bajo un shell hijo suyo).
+claude_pid() {
+  local p=$PPID i
+  for i in 1 2 3 4 5 6 7 8; do
+    [ "$(basename "$(ps -p "$p" -o comm= 2>/dev/null)")" = claude ] && { echo "$p"; return 0; }
+    p=$(ps -p "$p" -o ppid= 2>/dev/null | tr -d ' ')
+    [ -n "$p" ] && [ "$p" -gt 1 ] || break
+  done
+  return 1
+}
+
+# "<id> <pid> <cwd>" por sesión viva; borra las de procesos muertos (SessionEnd no llega si se mata la TUI).
+live_sessions() {
+  local f pid cwd
+  for f in "$SESSIONS"/*; do
+    [ -f "$f" ] || continue
+    read -r pid cwd <"$f" || true
+    if [ -n "${pid:-}" ] && [ "$(basename "$(ps -p "$pid" -o comm= 2>/dev/null)")" = claude ]; then
+      echo "$(basename "$f") $pid $cwd"
+    else
+      rm -f "$f"
+    fi
+  done
+}
+
+session_start() {
+  local in id cpid
+  in=$(cat)
+  id=$(hook_field session_id "$in")
+  case "$id" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
+  cpid=$(claude_pid) || return 0
+  mkdir -p "$SESSIONS"
+  echo "$cpid $(hook_field cwd "$in")" >"$SESSIONS/$id"
+}
+
+session_end() {
+  local in id cpid=""
+  in=$(cat)
+  id=$(hook_field session_id "$in")
+  case "$id" in ""|*[!A-Za-z0-9-]*) ;; *) [ -f "$SESSIONS/$id" ] && read -r cpid _ <"$SESSIONS/$id"; rm -f "$SESSIONS/$id" ;; esac
+  [ "$(hook_field reason "$in")" = clear ] && return 0   # /clear abre otra sesión en el mismo proceso
+  mkdir -p "$STATE_DIR"
+  nohup "$0" _reap "${cpid:-$(claude_pid || true)}" >>"$STATE_DIR/reap.log" 2>&1 </dev/null &
+  disown $! 2>/dev/null || true
+}
+
+# Tras cerrarse una sesión: espera a que su proceso salga y, si no queda ninguna sesión ni ningún
+# proceso `claude`, cierra el navegador y borra todos los perfiles.
+reap() {
+  local ending="${1:-}" i
+  if [ -n "$ending" ]; then
+    for i in $(seq 1 120); do kill -0 "$ending" 2>/dev/null || break; sleep 0.5; done
+  fi
+  sleep "$REAP_GRACE"
+  [ -z "$(live_sessions)" ] || return 0
+  pgrep -x claude >/dev/null && return 0
+  echo "$(date '+%F %T') última sesión cerrada: stop + clean"
+  stop
+  clean
+}
+
+use() {
+  if [ -z "${1:-}" ]; then say "por defecto: $(default_browser || echo ninguno instalado)"; return 0; fi
+  bin_of "$1" >/dev/null || die "$1 no está instalado o no es soportado (opciones: $BROWSERS)"
+  mkdir -p "$STATE_DIR"
+  echo "$1" >"$DEFAULT_FILE"
+  say "por defecto: $1"
+}
+
+list() {
+  local b
+  for b in $BROWSERS; do
+    if bin_of "$b" >/dev/null; then echo "  $b · $(bin_of "$b")"; else echo "  $b · no instalado"; fi
+  done
+}
+
+case "${1:-status}" in
+  start)  start "${2:-}" ;;
+  stop)   stop ;;
+  status) if [ "${2:-}" = --json ]; then status json; else status; fi ;;
+  use)    use "${2:-}" ;;
+  list)   list ;;
+  log)    tail -n "${2:-40}" "$LOG" 2>/dev/null || say "sin log todavía" ;;
+  clean)  clean "${2:-}" ;;
+  sessions) live_sessions | awk '{id=$1; pid=$2; $1=$2=""; sub(/^  /, ""); print "  " substr(id,1,8) " · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
+  session-start) session_start ;;
+  session-end)   session_end ;;
+  _reap)  reap "${2:-}" ;;
+  -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
+  *) die "comando desconocido: $1 (ver browser-dev --help)" ;;
+esac

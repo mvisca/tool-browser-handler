@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# estado local de feinai: los worktrees lo encuentran subiendo por el árbol
+.feinai/
+.claude/worktrees/
