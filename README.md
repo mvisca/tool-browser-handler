@@ -1,62 +1,105 @@
 # browser-dev
 
-Navegador de desarrollo con CDP en `127.0.0.1:9222` — **Chrome, Brave o
-Chromium** — con perfil aparte por navegador (`~/.local/share/browser-dev/<navegador>`),
-más un icono en la barra de menús que muestra cualquier puerto de depuración
-de navegador abierto en la Mac, las sesiones de Claude Code vivas y los
-perfiles guardados.
+Navegador de desarrollo para que Claude Code lo maneje por CDP (Chrome
+DevTools Protocol), con perfil propio, control de puertos y limpieza
+automática.
+
+- Navegadores: **Chrome, Brave y Chromium**.
+- CDP en `127.0.0.1:9222`, accesible solo desde la propia Mac.
+- Un perfil por navegador en `~/.local/share/browser-dev/<navegador>`.
+- Icono en la barra de menús con el estado de todos los puertos de
+  depuración de la Mac.
+- Limpieza de perfiles al cerrar la última sesión de Claude Code.
+
+## Instalación
 
 ```bash
-./install.sh                      # CLI, icono (LaunchAgent), hooks y permiso en ~/.claude/settings.json
-browser-dev list                  # soportados e instalados
-browser-dev use brave             # fija el navegador por defecto
-browser-dev start [chrome|brave|chromium]
-browser-dev stop | status [--json] | log
-browser-dev clean [navegador]     # borra ese perfil, o todos (cierra antes el navegador que lo use)
-browser-dev sessions              # sesiones de Claude Code registradas
-./install.sh --uninstall          # quita todo lo anterior salvo perfiles y .venv
+~/code/setup/browser-handler/install.sh              # instala
+~/code/setup/browser-handler/install.sh --uninstall  # desinstala
 ```
 
-`install.sh` funciona desde cualquier carpeta (resuelve su propia ruta).
+`install.sh` funciona desde cualquier carpeta e instala:
 
-Una instancia a la vez en el puerto. Navegador por defecto: el de `use`, si
-no el primero instalado en el orden chrome → brave → chromium. Otro binario
-compatible con Chromium: `BROWSER_DEV_BIN=<ruta> browser-dev start <nombre>`.
+| Pieza | Dónde |
+|---|---|
+| CLI `browser-dev` | enlace en `~/.local/bin` |
+| Icono | LaunchAgent `io.github.mvisca.browser-dev-menubar` (arranca al iniciar sesión) |
+| Entorno Python del icono | `.venv/` del repo (uv) |
+| Hooks `SessionStart` / `SessionEnd` y permiso `Bash(browser-dev *)` | `~/.claude/settings.json` |
 
-## Sesiones y limpieza automática
+`--uninstall` quita el enlace, el LaunchAgent, los hooks y el permiso;
+conserva los perfiles y el `.venv`.
 
-Hooks de Claude Code (user scope): `SessionStart` registra la sesión con el
-PID de su proceso `claude`; `SessionEnd` la quita y, si era la última,
-cierra el navegador y borra **todos** los perfiles, en segundo plano. No
-limpia si:
+## Comandos
 
-- el fin de sesión es un `/clear` (abre otra sesión en el mismo proceso);
-- queda otra sesión registrada, o cualquier proceso `claude` vivo.
+```bash
+browser-dev start [chrome|brave|chromium]   # arranca (o muestra el estado si ya corre)
+browser-dev stop                            # cierra el navegador de desarrollo
+browser-dev status [--json]                 # estado propio y de cualquier puerto de depuración de la Mac
+browser-dev use <navegador>                 # fija el navegador por defecto
+browser-dev list                            # navegadores soportados e instalados
+browser-dev log [n]                         # log del navegador
+browser-dev clean [navegador]               # borra ese perfil, o todos
+browser-dev sessions                        # sesiones de Claude Code registradas
+```
 
-Las sesiones de procesos muertos (TUI matada, sin `SessionEnd`) se descartan
-solas. Log de la limpieza: `~/.local/state/browser-dev/reap.log`.
+Navegador por defecto: el fijado con `use`; si no, el primero instalado en el
+orden chrome → brave → chromium. Cualquier binario compatible con Chromium se
+usa con `BROWSER_DEV_BIN=<ruta> browser-dev start <nombre>`.
+
+`status` sale con 0 (activo), 3 (parado) o 2 (algún puerto de depuración
+expuesto a la red).
 
 ## Icono
 
-Mariquita atenuada = nada abierto · mariquita + `brave :9222` = el propio
-abierto en loopback · triángulo + `EXPUESTO` = algún navegador escucha fuera
-de `127.0.0.1` (propio o ajeno, de cualquier marca). El menú lista sesiones,
-perfiles con tamaño, Iniciar (por navegador), Detener y Limpiar perfiles
-(con confirmación).
+| En la barra | Significa |
+|---|---|
+| Mariquita tenue | Ningún puerto de depuración abierto |
+| Mariquita + `chrome :9222` | Navegador de desarrollo activo, solo en loopback |
+| Triángulo + `EXPUESTO` | Algún navegador (propio o ajeno) escucha fuera de `127.0.0.1` |
 
-## Garantías
+El menú muestra el navegador activo (PID, versión, pestañas), otros
+navegadores con puerto de depuración, las sesiones de Claude Code y los
+perfiles con su tamaño, y ofrece Iniciar (por navegador), Detener, Limpiar
+perfiles (con confirmación) y Ver log.
 
-- `start` no usa `--remote-debugging-address`, verifica que el puerto quede
-  en loopback y, si no, cierra el navegador.
-- `stop` cierra por PID validando el perfil: no toca los navegadores normales.
-- `--use-mock-keychain` (macOS): el perfil dev no usa el llavero del usuario.
+## Sesiones y limpieza
 
-## MCP (pendiente: requiere Node)
+- `SessionStart` registra cada sesión de Claude Code con el PID de su proceso.
+- `SessionEnd` la retira. Al cerrarse la última sesión, en segundo plano,
+  cierra el navegador y borra todos los perfiles de desarrollo.
+- La limpieza espera a que no quede ninguna sesión registrada ni ningún
+  proceso `claude`; un `/clear` conserva el navegador y los perfiles.
+- Las sesiones de procesos terminados se depuran solas.
+- Log de la limpieza: `~/.local/state/browser-dev/reap.log`.
 
-`mcp/browser-dev.mcp.json` → copiar como `.mcp.json` en cada proyecto que use
-el navegador. Sirve igual para los tres navegadores. Pasos en
-`../installs/to_install.txt` (entrada Node.js).
+## Seguridad
 
-## Control humano (propuesta)
+- El puerto CDP queda en loopback; `start` lo verifica y cierra el navegador
+  si escuchara en otra interfaz.
+- `stop` cierra por PID, validando que el proceso usa el perfil de
+  desarrollo.
+- El perfil de desarrollo usa un llavero simulado (`--use-mock-keychain`):
+  el llavero de macOS del usuario queda intacto.
+- Cada perfil de desarrollo es un `--user-data-dir` propio, separado del
+  perfil personal del navegador.
 
-Log, pausa y aprobación de acciones del modelo: `CONTROL-HUMANO.md`.
+## MCP
+
+`mcp/browser-dev.mcp.json` configura `chrome-devtools-mcp` contra el 9222 y
+sirve para los tres navegadores. Se copia como `.mcp.json` en cada proyecto
+que use el navegador; las tools quedan como `mcp__browser-dev__*`. Requiere
+Node (`npx`); pasos en `../installs/to_install.txt`.
+
+## Estado y datos
+
+| Ruta | Contenido |
+|---|---|
+| `~/.local/share/browser-dev/<navegador>/` | Perfiles |
+| `~/.local/state/browser-dev/` | PID, navegador por defecto, sesiones, logs |
+
+## Más
+
+- `BACKENDS.md`: cuándo usar CDP y cuándo Claude in Chrome.
+- `CONTROL-HUMANO.md`: proxy con aprobación humana de cada acción (en
+  desarrollo, SPEC-001 en feinai).
