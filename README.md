@@ -1,15 +1,22 @@
 # browser-handler
 
 Navegador de desarrollo para que Claude Code lo maneje por CDP (Chrome
-DevTools Protocol), con perfil propio, control de puertos y limpieza
-automática.
+DevTools Protocol), con perfiles propios, aprobación humana de cada acción y
+limpieza automática.
 
 - Navegadores: **Chrome, Brave y Chromium**.
-- CDP en `127.0.0.1:9222`, accesible solo desde la propia Mac.
-- Un perfil por navegador en `~/.local/share/browser-handler/<navegador>`.
-- Icono en la barra de menús con el estado de todos los puertos de
-  depuración de la Mac.
+- Cada instancia corre detrás de un proxy local: el navegador no abre puerto
+  CDP propio; el proxy es la única entrada y solo escucha en `127.0.0.1`.
+- Cada comando del modelo pasa por la whitelist o por un diálogo del sistema
+  (N/Y/A); todo queda en un log.
+- Pausa determinista: en pausa el proxy rechaza todo comando.
+- Varios perfiles a la vez, cada uno con su puerto fijo.
+- Icono en la barra de menús: instancias, pausa, aprobaciones pendientes y
+  cualquier otro puerto de depuración de la Mac.
 - Limpieza de perfiles al cerrar la última sesión de Claude Code.
+
+Diseño del control humano: `CONTROL-HUMANO.md` (SPEC-001 en feinai).
+Diagrama: `docs/arquitectura.mmd`.
 
 ## Instalación
 
@@ -24,90 +31,232 @@ automática.
 |---|---|
 | CLI `browser-handler` | enlace en `~/.local/bin` |
 | Icono | LaunchAgent `io.github.mvisca.browser-handler-menubar` (arranca al iniciar sesión) |
-| Entorno Python del icono | `.venv/` del repo (uv) |
-| Hooks `SessionStart` / `SessionEnd` y permiso `Bash(browser-handler *)` | `~/.claude/settings.json` |
+| Entorno Python (proxy, icono, tests) | `.venv/` del repo (uv, `requirements.txt`) |
+| Hooks `SessionStart` / `SessionEnd` y permisos `allow` / `ask` | `~/.claude/settings.json` |
 
-`--uninstall` quita el enlace, el LaunchAgent, los hooks y el permiso;
-conserva los perfiles y el `.venv`.
+`--uninstall` quita el enlace, el LaunchAgent, los hooks y los permisos;
+conserva los perfiles, el estado y el `.venv`. El MCP requiere Node (`npx`).
 
 ## Comandos
 
 ```bash
-browser-handler start [chrome|brave|chromium]   # arranca (o muestra el estado si ya corre)
-browser-handler stop                            # cierra el navegador de desarrollo
-browser-handler status [--json]                 # estado propio y de cualquier puerto de depuración de la Mac
-browser-handler use <navegador>                 # fija el navegador por defecto
-browser-handler list                            # navegadores soportados e instalados
-browser-handler log [n]                         # log del navegador
-browser-handler clean [navegador]               # borra ese perfil, o todos
-browser-handler sessions                        # sesiones de Claude Code registradas
-browser-handler mcp [on|off] [dir]              # MCP del navegador en un proyecto
+browser-handler start [navegador] [--profile P]   # lanza una instancia (si ya corre, muestra el estado)
+browser-handler stop [instancia|--all]            # la cierra (sin nombre: la única en marcha)
+browser-handler status [--json]                   # instancias, pausa, pendientes y otros puertos de depuración
+browser-handler pause | resume                    # humano al control / el modelo vuelve a actuar
+browser-handler whitelist [list|add M|rm M]       # métodos CDP aprobados sin consultar
+browser-handler actions [n]                       # últimas n acciones del log (20)
+browser-handler use [navegador]                   # muestra o fija el navegador por defecto
+browser-handler list                              # navegadores soportados e instalados
+browser-handler log [n]                           # log del navegador más reciente
+browser-handler clean [nombre]                    # borra ese perfil, o todos
+browser-handler ports [list|add I P|rm I]         # registro de puertos
+browser-handler sessions                          # sesiones de Claude Code registradas
+browser-handler mcp [on|off] [dir] [--instance N] # MCP del navegador en un proyecto
+browser-handler --help                            # ayuda completa
 ```
 
 Navegador por defecto: el fijado con `use`; si no, el primero instalado en el
 orden chrome → brave → chromium. Cualquier binario compatible con Chromium se
 usa con `BROWSER_HANDLER_BIN=<ruta> browser-handler start <nombre>`.
 
-`status` sale con 0 (activo), 3 (parado) o 2 (algún puerto de depuración
-expuesto a la red).
+`status` sale con 0 (alguna instancia activa), 3 (parado) o 2 (algún puerto
+de depuración expuesto fuera de loopback).
+
+## Instancias y perfiles
+
+Instancia = navegador + perfil. `start chrome` usa el perfil `default`
+(instancia `chrome`); `start chrome --profile admin` crea la instancia
+`chrome.admin` con su propio perfil. Perfiles: minúsculas, dígitos, `_` y `-`.
+
+`start` lanza `browser-handler-proxy`, que a su vez lanza el navegador como
+proceso hijo con `--remote-debugging-pipe` y sirve CDP en
+`127.0.0.1:<puerto>`. Proxy y navegador nacen y mueren juntos; `stop` cierra
+el proxy y este cierra el navegador.
+
+## Puertos
+
+| Instancia | Puerto |
+|---|---|
+| `chrome` | 9222 (fijo) |
+| `brave` | 9223 (fijo) |
+| `chromium` | 9224 (fijo) |
+| Perfiles extra (`chrome.admin`, …) | 9225–9231 |
+
+- Registro: `~/.local/state/browser-handler/ports` (`<instancia> <puerto>`).
+- Una instancia extra recibe en su primer `start` el puerto más bajo libre del
+  registro y lo conserva: `clean` no lo libera; solo `ports rm`.
+- Puerto ocupado por otro proceso → `start` falla. No prueba otro puerto.
+- Perfil existente sin entrada en el registro (registro borrado o liberado) →
+  `start` falla y pide asignarlo una vez con `ports add <instancia> <puerto>`.
+
+```bash
+browser-handler ports                      # registro; marca las instancias en marcha
+browser-handler ports add chrome.admin 9226
+browser-handler ports rm chrome.admin      # no las fijas ni una instancia en marcha
+```
+
+## Aprobación de comandos
+
+Cada comando del modelo hacia el navegador pasa por el proxy:
+
+1. **Pausa** activa → se rechaza ("humano al control"), también los de la
+   whitelist.
+2. Método en la **whitelist** → pasa.
+3. Resto → diálogo del sistema con la instancia, el método y sus parámetros:
+   - **N** — deniega; el modelo recibe "denegado por el humano".
+   - **Y** — aprueba esta vez.
+   - **A** — aprueba siempre: agrega el método a la whitelist.
+   - Sin respuesta en 120 s: deniega.
+
+Los diálogos salen de a uno; peticiones repetidas del mismo método esperan la
+misma respuesta. Los eventos del navegador hacia el modelo no pasan por la
+aprobación.
+
+### Whitelist
+
+- Fichero: `~/.local/state/browser-handler/whitelist`, un método por línea
+  (`Dominio.metodo`, comodín solo al final: `Network.get*`). Editable a mano;
+  el proxy lo relee al cambiar.
+- Se crea desde `share/whitelist.seed`: habilitar dominios, targets y
+  sesiones, y lecturas (árbol DOM y de accesibilidad, cuerpos de red).
+  Navegar, input, evaluar JS y screenshots piden aprobación.
+- `whitelist add|rm` validan el formato del método.
+
+### Log de acciones
+
+`~/.local/state/browser-handler/actions.jsonl`, una línea por comando con
+instancia, cliente, método, parámetros (resumidos) y decisión:
+
+| Decisión | Significa |
+|---|---|
+| `whitelist` | pasó por la whitelist |
+| `Y` / `A` / `N` | respuesta del humano |
+| `timeout` | sin respuesta en 120 s (denegado) |
+| `paused` | rechazado por la pausa |
+| `requested` | llegó y espera al humano (se escribe antes del diálogo) |
+| `cancelled` | el cliente se desconectó mientras esperaba |
+
+`browser-handler actions [n]` muestra las últimas.
+
+## Pausa
+
+`browser-handler pause` o "Pausar al modelo" en el icono. En pausa todo
+comando recibe "humano al control" y el humano usa la ventana del navegador.
+`resume` (o "Reanudar al modelo") vuelve a dejar pasar. La pausa es global:
+afecta a todas las instancias.
 
 ## Icono
 
 | En la barra | Significa |
 |---|---|
 | Mariquita tenue | Ningún puerto de depuración abierto |
-| Mariquita + `chrome :9222` | Navegador de desarrollo activo, solo en loopback |
+| Mariquita + `:9222 :9225` | Instancias activas (y otros puertos de depuración en loopback) |
+| `⏳N` | N aprobaciones pendientes |
+| Pausa + `PAUSA` | Modelo en pausa |
 | Triángulo + `EXPUESTO` | Algún navegador (propio o ajeno) escucha fuera de `127.0.0.1` |
 
-El menú muestra el navegador activo (PID, versión, pestañas), otros
+El menú muestra cada instancia (puerto, pestañas, pendientes, Detener), otros
 navegadores con puerto de depuración, las sesiones de Claude Code y los
-perfiles con su tamaño, y ofrece Iniciar (por navegador), Detener, Limpiar
-perfiles (con confirmación) y Ver log.
+perfiles con su tamaño, y ofrece Iniciar (por navegador), Pausar/Reanudar,
+Limpiar perfiles (con confirmación), Ver acciones y Ver log.
+
+## MCP
+
+```bash
+browser-handler mcp on [dir]                          # registra el MCP del navegador por defecto en dir (por defecto: cwd)
+browser-handler mcp on [dir] --instance chrome.admin  # MCP de esa instancia
+browser-handler mcp off [dir] [--instance N]          # lo quita
+browser-handler mcp [dir] [--instance N]              # estado
+```
+
+- Registra con scope local de Claude Code (`~/.claude.json`, por proyecto) el
+  servidor `<repo>/bin/browser-handler mcp-serve [--instance N]`, a partir de
+  `mcp/browser-handler.mcp.json`. No crea ficheros en el proyecto.
+- Nombre del servidor: `browser-handler` sin `--instance`;
+  `browser-handler-<instancia con . → ->` con ella (p. ej.
+  `browser-handler-chrome-admin`). Tools: `mcp__<servidor>__*` al reabrir
+  Claude Code.
+- `mcp-serve` arranca la instancia en segundo plano si no corre y hace exec de
+  `chrome-devtools-mcp` contra su puerto: no hace falta `start` manual.
+  Errores del arranque: `~/.local/state/browser-handler/<instancia>.mcp-serve.log`.
+- Sin `--instance`, el navegador por defecto se resuelve al arrancar el
+  servidor (sigue a `use`).
+- `mcp on --instance` exige que la instancia tenga puerto en el registro:
+  `start` una vez o `ports add`.
+- Proyectos registrados con la definición anterior (`chrome-devtools-mcp`
+  directo contra el 9222): repetir `mcp on`.
+
+### Varios agentes con perfiles separados
+
+- Los subagentes comparten los servidores MCP de la sesión principal: sin más,
+  todos usan el mismo navegador.
+- Un perfil por agente: un MCP por instancia (`mcp on --instance chrome.qa`,
+  `mcp on --instance chrome.admin`) y cada agente propio
+  (`.claude/agents/*.md`) restringido en `tools` a las de su servidor
+  (`mcp__browser-handler-chrome-qa__navigate_page`, …). Un agente sin `tools`
+  hereda todas, incluidas las de los otros servidores.
+- Diálogos, whitelist y pausa son globales: el diálogo indica la instancia,
+  pero `A` y `pause` afectan a todas.
+
+## Permisos de Claude Code
+
+`install.sh` agrega a `~/.claude/settings.json`:
+
+| Regla | Comandos `Bash(browser-handler <cmd>*)` |
+|---|---|
+| `allow` | `start`, `stop`, `status`, `list`, `sessions`, `log`, `actions`, `pause` |
+| `ask` | `resume`, `whitelist`, `clean`, `mcp`, `ports` |
+
+El modelo puede arrancar, consultar y pausarse; reanudarse, editar la
+whitelist, borrar perfiles y tocar el MCP o el registro de puertos requieren
+la aprobación del humano.
 
 ## Sesiones y limpieza
 
 - `SessionStart` registra cada sesión de Claude Code con el PID de su proceso.
 - `SessionEnd` la retira. Al cerrarse la última sesión, en segundo plano,
-  cierra el navegador y borra todos los perfiles de desarrollo.
+  cierra todas las instancias y borra todos los perfiles (el registro de
+  puertos se conserva).
 - La limpieza espera a que no quede ninguna sesión registrada ni ningún
-  proceso `claude`; un `/clear` conserva el navegador y los perfiles.
+  proceso `claude`; un `/clear` conserva navegador y perfiles.
 - Las sesiones de procesos terminados se depuran solas.
 - Log de la limpieza: `~/.local/state/browser-handler/reap.log`.
 
 ## Seguridad
 
-- El puerto CDP queda en loopback; `start` lo verifica y cierra el navegador
-  si escuchara en otra interfaz.
-- `stop` cierra por PID, validando que el proceso usa el perfil de
-  desarrollo.
-- El perfil de desarrollo usa un llavero simulado (`--use-mock-keychain`):
-  el llavero de macOS del usuario queda intacto.
-- Cada perfil de desarrollo es un `--user-data-dir` propio, separado del
-  perfil personal del navegador.
-
-## MCP
-
-```bash
-browser-handler mcp on [dir]    # registra chrome-devtools-mcp (contra el 9222) en el proyecto dir (por defecto: cwd)
-browser-handler mcp off [dir]   # lo quita
-browser-handler mcp [dir]       # estado
-```
-
-Lee la definición de `mcp/browser-handler.mcp.json` y la registra con scope
-local de Claude Code (`~/.claude.json`, por proyecto): no crea ficheros en el
-proyecto y las tools solo ocupan contexto donde se activa. Sirve para los tres
-navegadores; las tools quedan como `mcp__browser-handler__*` al reabrir Claude
-Code. Requiere Node (`npx`); pasos en `../installs/to_install.txt`.
+- El navegador no abre puerto: habla CDP por pipe solo con su proxy.
+- El proxy escucha solo en `127.0.0.1`; rechaza `Host` distinto de
+  `127.0.0.1`/`localhost` y `Origin` que no sea local (403). El endpoint WS
+  lleva un token por arranque (sin token: 404), publicado en `/json/version`.
+- `stop` cierra por PID, validando que el navegador usa el perfil de la
+  instancia.
+- Perfiles con llavero simulado (`--use-mock-keychain`) y `--user-data-dir`
+  propio, separados del perfil personal del navegador.
+- **Límite:** el proxy no protege contra un modelo que use la shell para
+  saltárselo (editar el estado, matar procesos, lanzar otro navegador,
+  `osascript`). Eso lo cubren los permisos de Claude Code.
 
 ## Estado y datos
 
 | Ruta | Contenido |
 |---|---|
-| `~/.local/share/browser-handler/<navegador>/` | Perfiles |
-| `~/.local/state/browser-handler/` | PID, navegador por defecto, sesiones, logs |
+| `~/.local/share/browser-handler/<instancia>/` | Perfiles (`chrome`, `chrome.admin`, …) |
+| `~/.local/state/browser-handler/instances/` | Una ficha JSON por instancia en marcha (la escribe el proxy) |
+| `~/.local/state/browser-handler/ports` | Registro de puertos |
+| `~/.local/state/browser-handler/whitelist` | Whitelist |
+| `~/.local/state/browser-handler/actions.jsonl` | Log de acciones |
+| `~/.local/state/browser-handler/paused` | Existe mientras dura la pausa |
+| `~/.local/state/browser-handler/<instancia>.{proxy,browser,mcp-serve}.log` | Logs por instancia |
+| `~/.local/state/browser-handler/` | Además: navegador por defecto, sesiones, `reap.log`, `menubar.log` |
+
+Variables: `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`,
+`BROWSER_HANDLER_BIN`, `BROWSER_HANDLER_APPROVER` (aprobador alternativo),
+`BROWSER_HANDLER_APPROVE_TIMEOUT` (120 s). `BROWSER_HANDLER_PORT_BASE` solo
+para tests.
 
 ## Más
 
 - `BACKENDS.md`: cuándo usar CDP y cuándo Claude in Chrome.
-- `CONTROL-HUMANO.md`: proxy con aprobación humana de cada acción (en
-  desarrollo, SPEC-001 en feinai).
+- `CONTROL-HUMANO.md`: diseño del proxy con aprobación humana.
+- `docs/arquitectura.mmd`: diagrama de la arquitectura.

@@ -1,0 +1,47 @@
+---
+config:
+  flowchart:
+    curve: basis
+---
+flowchart LR
+    M["🧠 <b>Modelo</b><br/>(Claude)"]
+
+    subgraph CC["Claude Code (harness)"]
+        P{{"🛂 <b>Permisos</b><br/>allow / ask / deny<br/>hooks PreToolUse"}}
+        MCP["browser-handler mcp-serve<br/>exec → chrome-devtools-mcp<br/>(npx, hijo stdio, uno por instancia)"]
+        BASH["Bash tool"]
+    end
+
+    subgraph BH["browser-handler (SPEC-001)"]
+        PX["🚦 <b>Proxy</b> (uno por instancia)<br/>127.0.0.1:9222–9231<br/>token · Host/Origin → 403"]
+        G{{"<b>Gate</b><br/>1 pausa → error<br/>2 whitelist → pasa<br/>3 diálogo N/Y/A"}}
+        LOG[("actions.jsonl")]
+        ST[("estado<br/>paused · whitelist · ports<br/>instances/*.json")]
+        CLI["CLI browser-handler<br/>start · stop · pause · mcp · ports"]
+    end
+
+    H(["👤 <b>Humano</b><br/>diálogo del SO<br/>timeout 120 s → N"])
+    CH["🌐 <b>Chrome</b><br/>sin puerto TCP<br/>perfil propio · mock keychain"]
+
+    M -- "tool call" --> P
+    P -- "mcp__browser-handler*__*" --> MCP
+    P -- "Bash(...)" --> BASH
+    MCP -- "CDP por WebSocket" --> PX
+    PX --> G
+    G -. "fuera de whitelist" .-> H
+    H -. "N / Y / A" .-> G
+    G -- "decisión" --> LOG
+    G -- "pasa" --> PIPE[["pipe fd 3/4<br/>(solo el proxy tiene el otro extremo)"]]
+    PIPE --> CH
+    BASH -- "allow / ask" --> CLI
+    CLI --> ST
+    G -. "lee" .-> ST
+    MCP -. "start en segundo plano<br/>si no corre" .-> CLI
+
+    %% Hueco: SPEC-002
+    BASH -. "⚠ bypass SPEC-002:<br/>editar estado · kill · Chrome propio" .-> ST
+
+    classDef enf fill:#fde68a,stroke:#b45309,color:#000
+    classDef risk stroke:#dc2626,stroke-dasharray:4 3
+    class P,PX,G,H enf
+    linkStyle 14 stroke:#dc2626,stroke-width:2px
