@@ -8,6 +8,8 @@
 #   browser-dev log [n]             últimas líneas del log del navegador
 #   browser-dev clean [navegador]   borra el perfil de ese navegador, o todos (cierra antes el que lo use)
 #   browser-dev sessions            sesiones de Claude Code registradas (las vivas)
+#   browser-dev mcp [on|off] [dir]  registra/quita el MCP browser-dev en el proyecto dir (por defecto: cwd),
+#                                   scope local de Claude Code (~/.claude.json): no crea ficheros en el proyecto
 #   browser-dev -h | --help         esta ayuda
 # Hooks de Claude Code (leen el JSON del hook por stdin):
 #   browser-dev session-start       registra la sesión
@@ -26,6 +28,7 @@ SESSIONS="$STATE_DIR/sessions"   # un fichero por sesión de Claude Code: "<pid 
 REAP_GRACE=5                     # s de espera tras la última sesión (cubre un reinicio rápido)
 CDP="http://127.0.0.1:$PORT"
 BROWSERS="chrome brave chromium"
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 
 say() { echo "browser-dev: $*"; }
 die() { echo "browser-dev: $*" >&2; exit 1; }
@@ -308,6 +311,28 @@ list() {
   done
 }
 
+# MCP chrome-devtools contra $PORT, con la definición de mcp/browser-dev.mcp.json del repo.
+mcp() {
+  local action="${1:-}" dir="${2:-$PWD}" json
+  command -v claude >/dev/null || die "falta el CLI claude"
+  [ -d "$dir" ] || die "no existe: $dir"
+  cd "$dir"
+  case "$action" in
+    on)
+      command -v npx >/dev/null || say "aviso: falta npx (Node); el servidor no arrancará"
+      json=$(/usr/bin/python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["mcpServers"]["browser-dev"]))' \
+        "$REPO/mcp/browser-dev.mcp.json")
+      claude mcp remove -s local browser-dev >/dev/null 2>&1 || true
+      claude mcp add-json -s local browser-dev "$json" >/dev/null
+      say "MCP activado en $dir (reabrir Claude Code ahí; tools mcp__browser-dev__*)" ;;
+    off)
+      claude mcp remove -s local browser-dev >/dev/null 2>&1 && say "MCP quitado de $dir" || say "MCP no estaba en $dir" ;;
+    "")
+      claude mcp get browser-dev 2>/dev/null || say "MCP no configurado en $dir" ;;
+    *) die "uso: browser-dev mcp [on|off] [dir]" ;;
+  esac
+}
+
 case "${1:-status}" in
   start)  start "${2:-}" ;;
   stop)   stop ;;
@@ -317,6 +342,7 @@ case "${1:-status}" in
   log)    tail -n "${2:-40}" "$LOG" 2>/dev/null || say "sin log todavía" ;;
   clean)  clean "${2:-}" ;;
   sessions) live_sessions | awk '{id=$1; pid=$2; $1=$2=""; sub(/^  /, ""); print "  " substr(id,1,8) " · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
+  mcp)    mcp "${2:-}" "${3:-}" ;;
   session-start) session_start ;;
   session-end)   session_end ;;
   _reap)  reap "${2:-}" ;;

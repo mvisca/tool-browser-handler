@@ -14,8 +14,8 @@ automática.
 ## Instalación
 
 ```bash
-~/code/setup/browser-handler/install.sh              # instala
-~/code/setup/browser-handler/install.sh --uninstall  # desinstala
+~/code/setup/tool-browser-handler/install.sh              # instala
+~/code/setup/tool-browser-handler/install.sh --uninstall  # desinstala
 ```
 
 `install.sh` funciona desde cualquier carpeta e instala:
@@ -41,6 +41,7 @@ browser-dev list                            # navegadores soportados e instalado
 browser-dev log [n]                         # log del navegador
 browser-dev clean [navegador]               # borra ese perfil, o todos
 browser-dev sessions                        # sesiones de Claude Code registradas
+browser-dev mcp [on|off] [dir]              # MCP del navegador en un proyecto
 ```
 
 Navegador por defecto: el fijado con `use`; si no, el primero instalado en el
@@ -86,10 +87,17 @@ perfiles (con confirmación) y Ver log.
 
 ## MCP
 
-`mcp/browser-dev.mcp.json` configura `chrome-devtools-mcp` contra el 9222 y
-sirve para los tres navegadores. Se copia como `.mcp.json` en cada proyecto
-que use el navegador; las tools quedan como `mcp__browser-dev__*`. Requiere
-Node (`npx`); pasos en `../installs/to_install.txt`.
+```bash
+browser-dev mcp on [dir]    # registra chrome-devtools-mcp (contra el 9222) en el proyecto dir (por defecto: cwd)
+browser-dev mcp off [dir]   # lo quita
+browser-dev mcp [dir]       # estado
+```
+
+Lee la definición de `mcp/browser-dev.mcp.json` y la registra con scope
+local de Claude Code (`~/.claude.json`, por proyecto): no crea ficheros en el
+proyecto y las tools solo ocupan contexto donde se activa. Sirve para los tres
+navegadores; las tools quedan como `mcp__browser-dev__*` al reabrir Claude
+Code. Requiere Node (`npx`); pasos en `../installs/to_install.txt`.
 
 ## Estado y datos
 
