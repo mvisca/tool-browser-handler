@@ -1,0 +1,15 @@
+#!/bin/bash
+# Aprobador falso: <instancia> <metodo> <resumen-params>. Respuesta en FAKE_ANSWER.
+set -euo pipefail
+
+metodo="${2:-}"
+if [ -n "${FAKE_APPROVER_LOG:-}" ]; then
+  echo "$metodo" >> "$FAKE_APPROVER_LOG"
+fi
+
+answer="${FAKE_ANSWER:-N}"
+if [ "$answer" = "hang" ]; then
+  sleep 3600
+  exit 0
+fi
+echo "$answer"

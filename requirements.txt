@@ -1,0 +1,4 @@
+aiohttp
+pyobjc-framework-Cocoa
+pytest
+pytest-asyncio

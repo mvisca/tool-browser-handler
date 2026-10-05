@@ -1,0 +1,48 @@
+# Métodos CDP aprobados sin consultar. Uno por línea.
+# Comodín solo al final: Dominio.prefijo*
+
+# Habilitar/deshabilitar dominios
+Page.enable
+Page.disable
+Runtime.enable
+Runtime.disable
+Network.enable
+Network.disable
+DOM.enable
+DOM.disable
+CSS.enable
+Log.enable
+Log.disable
+Performance.enable
+Accessibility.enable
+Fetch.disable
+Security.enable
+Inspector.enable
+
+# Targets y sesiones
+Target.setDiscoverTargets
+Target.setAutoAttach
+Target.attachToTarget
+Target.detachFromTarget
+Target.getTargets
+Target.getTargetInfo
+Target.getBrowserContexts
+Browser.getVersion
+Runtime.runIfWaitingForDebugger
+
+# Lectura
+Page.getFrameTree
+Page.setLifecycleEventsEnabled
+Page.getLayoutMetrics
+Page.getNavigationHistory
+DOM.getDocument
+DOM.describeNode
+DOM.getBoxModel
+Accessibility.getFullAXTree
+Accessibility.getPartialAXTree
+Network.getResponseBody
+Network.getRequestPostData
+Runtime.getProperties
+Runtime.releaseObject
+Runtime.releaseObjectGroup
+Emulation.setFocusEmulationEnabled
