@@ -255,6 +255,14 @@ Variables: `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`,
 `BROWSER_HANDLER_APPROVE_TIMEOUT` (120 s). `BROWSER_HANDLER_PORT_BASE` solo
 para tests.
 
+## Skill
+
+`skills/browser-handler/SKILL.md`, enlazada como skill global en
+`~/.claude/skills/browser-handler` por `install.sh`. Le dice a Claude cómo
+comprobar y activar el MCP, elegir modo (solo, varios subagentes en un perfil,
+un perfil por agente), reaccionar a denegaciones, pausa y timeouts, y qué no
+hacer para no saltarse el proxy.
+
 ## Más
 
 - `BACKENDS.md`: cuándo usar CDP y cuándo Claude in Chrome.

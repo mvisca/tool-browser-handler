@@ -10,6 +10,7 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 LABEL="io.github.mvisca.browser-handler-menubar"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LINK="$HOME/.local/bin/browser-handler"
+SKILL_LINK="$HOME/.claude/skills/browser-handler"   # skill global, versionada en skills/ del repo
 DOMAIN="gui/$(id -u)"
 SETTINGS="${BROWSER_HANDLER_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 
@@ -68,6 +69,7 @@ if [ "${1:-}" = --uninstall ]; then
   launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
   rm -f "$PLIST"
   [ -L "$LINK" ] && rm -f "$LINK"
+  [ -L "$SKILL_LINK" ] && rm -f "$SKILL_LINK"
   echo "browser-handler: desinstalado"
   exit 0
 fi
@@ -122,6 +124,8 @@ for f in browser-handler-proxy browser-handler-approve; do
 done
 mkdir -p "$HOME/.local/bin" "$HOME/.local/state/browser-handler" "$(dirname "$PLIST")"
 ln -sfn "$REPO/bin/browser-handler" "$LINK"
+mkdir -p "$(dirname "$SKILL_LINK")"
+[ -e "$SKILL_LINK" ] && [ ! -L "$SKILL_LINK" ] || ln -sfn "$REPO/skills/browser-handler" "$SKILL_LINK"
 
 [ -x "$REPO/.venv/bin/python" ] || uv venv -q "$REPO/.venv"
 uv pip install -q --python "$REPO/.venv/bin/python" -r "$REPO/requirements.txt"
