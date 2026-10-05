@@ -1,0 +1,269 @@
+import asyncio
+import json
+import os
+import signal
+import socket
+import subprocess
+
+import aiohttp
+import pytest
+
+from conftest import REPO, TESTS
+
+CLI = REPO / "bin" / "browser-handler"
+PORTS = range(9222, 9232)
+
+
+def port_free(p):
+    with socket.socket() as s:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            s.bind(("127.0.0.1", p))
+        except OSError:
+            return False
+    return True
+
+
+def proxy_alive(pid):
+    out = subprocess.run(["ps", "-p", str(pid), "-ww", "-o", "stat=,command="],
+                         capture_output=True, text=True).stdout.strip()
+    return bool(out) and not out.startswith("Z") and "browser-handler-proxy" in out
+
+
+class Env:
+    def __init__(self, tmp_path):
+        self.home = tmp_path / "home"
+        self.state = tmp_path / "state"
+        self.data = tmp_path / "data"
+        bindir = tmp_path / "bin"
+        for d in (self.home, self.state, self.data, bindir):
+            d.mkdir()
+        self.claude_log = tmp_path / "claude.log"
+        claude = bindir / "claude"
+        claude.write_text('#!/bin/bash\necho "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n')
+        claude.chmod(0o755)
+        self.project = tmp_path / "project"
+        self.project.mkdir()
+        # Aislamiento total: HOME, estado y datos temporales; navegador, aprobador y claude falsos
+        self.env = {
+            "PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "HOME": str(self.home),
+            "BROWSER_HANDLER_STATE_DIR": str(self.state),
+            "BROWSER_HANDLER_DATA_DIR": str(self.data),
+            "BROWSER_HANDLER_BIN": str(TESTS / "fake_browser.py"),
+            "BROWSER_HANDLER_APPROVER": str(TESTS / "fake_approver"),
+            "BROWSER_HANDLER": "chrome",
+            "FAKE_ANSWER": "N",
+            "FAKE_CLAUDE_LOG": str(self.claude_log),
+        }
+        self.seen_pids = set()
+
+    def run(self, *args, check=False):
+        r = subprocess.run([str(CLI), *args], env=self.env, capture_output=True, text=True, timeout=60)
+        self.note_pids()
+        if check:
+            assert r.returncode == 0, r.stdout + r.stderr
+        return r
+
+    def instances(self):
+        d = self.state / "instances"
+        out = {}
+        if d.exists():
+            for f in d.glob("*.json"):
+                out[f.stem] = json.loads(f.read_text())
+        return out
+
+    def note_pids(self):
+        for i in self.instances().values():
+            self.seen_pids.add(i["pid"])
+
+    def cleanup(self):
+        self.run("stop", "--all")
+        # Solo procesos que arrancó este test (pids leídos del estado aislado) y que siguen siendo el proxy
+        for pid in self.seen_pids:
+            if proxy_alive(pid):
+                os.kill(pid, signal.SIGKILL)
+
+
+@pytest.fixture
+def cli(tmp_path):
+    e = Env(tmp_path)
+    yield e
+    e.cleanup()
+
+
+def free_ports():
+    return [p for p in PORTS if port_free(p)]
+
+
+def test_start_dos_instancias_y_stop(cli):
+    free = free_ports()
+    assert len(free) >= 2
+    cli.run("start", "--profile", "admin", check=True)
+    cli.run("start", check=True)
+    inst = cli.instances()
+    assert set(inst) == {"chrome", "chrome.admin"}
+    assert inst["chrome.admin"]["port"] == free[0]
+    assert inst["chrome"]["port"] == free[1]
+    assert inst["chrome.admin"]["profile_dir"] == str(cli.data / "chrome.admin")
+    assert inst["chrome"]["profile_dir"] == str(cli.data / "chrome")
+    assert (cli.data / "chrome.admin").is_dir() and (cli.data / "chrome").is_dir()
+
+    # Ya en marcha: no lanza otra
+    cli.run("start", "--profile", "admin", check=True)
+    assert cli.instances()["chrome.admin"]["pid"] == inst["chrome.admin"]["pid"]
+
+    # Sin nombre y con dos instancias: error
+    r = cli.run("stop")
+    assert r.returncode != 0
+    assert set(cli.instances()) == {"chrome", "chrome.admin"}
+
+    cli.run("stop", "chrome.admin", check=True)
+    assert set(cli.instances()) == {"chrome"}
+    assert not proxy_alive(inst["chrome.admin"]["pid"])
+    assert proxy_alive(inst["chrome"]["pid"])
+
+    cli.run("start", "--profile", "x2", check=True)
+    cli.run("stop", "--all", check=True)
+    assert cli.instances() == {}
+    assert not proxy_alive(inst["chrome"]["pid"])
+
+
+def test_stop_sin_nombre_con_una(cli):
+    cli.run("start", check=True)
+    pid = cli.instances()["chrome"]["pid"]
+    cli.run("stop", check=True)
+    assert cli.instances() == {}
+    assert not proxy_alive(pid)
+
+
+def test_perfil_invalido(cli):
+    r = cli.run("start", "--profile", "Mal/perfil")
+    assert r.returncode != 0
+    assert cli.instances() == {}
+
+
+def test_huerfano_se_borra(cli):
+    d = cli.state / "instances"
+    d.mkdir()
+    (d / "chrome.json").write_text(json.dumps({"name": "chrome", "port": 9222, "pid": 999999, "browser_pid": 999998,
+                                               "profile_dir": "x", "browser_bin": "x", "token": "t", "started": "x"}))
+    r = cli.run("status", "--json")
+    assert json.loads(r.stdout)["instances"] == []
+    assert not (d / "chrome.json").exists()
+
+
+def test_pause_resume(cli):
+    cli.run("pause", check=True)
+    assert (cli.state / "paused").exists()
+    assert "PAUSADO (humano al control)" in cli.run("status").stdout
+    assert json.loads(cli.run("status", "--json").stdout)["paused"] is True
+    cli.run("resume", check=True)
+    assert not (cli.state / "paused").exists()
+    assert "PAUSADO" not in cli.run("status").stdout
+    assert json.loads(cli.run("status", "--json").stdout)["paused"] is False
+
+
+def test_whitelist(cli):
+    wl = cli.state / "whitelist"
+    out = cli.run("whitelist", check=True).stdout
+    assert wl.exists()
+    assert "Page.enable" in out.split()
+    cli.run("whitelist", "add", "Page.navigate", check=True)
+    assert "Page.navigate" in wl.read_text().splitlines()
+    assert "Page.navigate" in cli.run("whitelist", "list", check=True).stdout.split()
+    cli.run("whitelist", "add", "Network.get*", check=True)
+    assert "Network.get*" in wl.read_text().splitlines()
+    for bad in ("foo", "Page.navigate;rm", "page.navigate", ""):
+        assert cli.run("whitelist", "add", bad).returncode != 0
+    cli.run("whitelist", "rm", "Page.navigate", check=True)
+    assert "Page.navigate" not in wl.read_text().splitlines()
+    assert "Page.enable" in wl.read_text().splitlines()
+    assert cli.run("whitelist", "rm", "Page.navigate").returncode != 0
+
+
+def test_status_json(cli):
+    r = cli.run("status", "--json")
+    assert r.returncode == 3
+    d = json.loads(r.stdout)
+    for k in ("port", "default", "exposed", "installed", "own", "others", "sessions", "profiles",
+              "paused", "instances"):
+        assert k in d
+    assert d["own"] is None and d["instances"] == []
+
+    cli.run("start", check=True)
+    cli.run("start", "--profile", "admin", check=True)
+    inst = cli.instances()
+    r = cli.run("status", "--json")
+    assert r.returncode == 0, r.stdout
+    d = json.loads(r.stdout)
+    assert d["paused"] is False
+    by = {i["name"]: i for i in d["instances"]}
+    assert set(by) == {"chrome", "chrome.admin"}
+    a = by["chrome.admin"]
+    assert a["browser"] == "chrome" and a["profile"] == "admin"
+    assert a["port"] == inst["chrome.admin"]["port"]
+    assert a["pid"] == inst["chrome.admin"]["pid"]
+    assert a["browser_pid"] == inst["chrome.admin"]["browser_pid"]
+    assert a["tabs"] == 1
+    assert a["pending"] == []
+    assert by["chrome"]["profile"] == "default"
+    own = d["own"]
+    assert own["pid"] == inst["chrome"]["browser_pid"]
+    assert own["name"] == "chrome"
+    assert own["addrs"] == [f"127.0.0.1:{inst['chrome']['port']}"]
+    assert own["tabs"] == 1
+
+    txt = cli.run("status").stdout
+    assert "chrome.admin" in txt and str(a["port"]) in txt
+
+
+async def ws_commands(info, cmds):
+    url = f"ws://127.0.0.1:{info['port']}/devtools/browser/{info['token']}"
+    async with aiohttp.ClientSession() as s:
+        async with s.ws_connect(url) as ws:
+            for i, m in enumerate(cmds, 1):
+                await ws.send_str(json.dumps({"id": i, "method": m, "params": {}}))
+                while True:
+                    msg = json.loads((await asyncio.wait_for(ws.receive(), 10)).data)
+                    if msg.get("id") == i:
+                        break
+
+
+def test_actions(cli):
+    cli.run("start", check=True)
+    info = cli.instances()["chrome"]
+    asyncio.run(ws_commands(info, ["DOM.getDocument", "Page.navigate"]))
+    out = cli.run("actions", check=True).stdout.splitlines()
+    assert len(out) == 2
+    assert out[0].split()[1:] == ["chrome", "whitelist", "DOM.getDocument"]
+    assert out[1].split()[1:] == ["chrome", "N", "Page.navigate"]
+    assert cli.run("actions", "1", check=True).stdout.splitlines() == out[1:]
+
+
+def test_mcp_instancia(cli):
+    r = cli.run("mcp", "on", str(cli.project), "--instance", "chrome.admin")
+    assert r.returncode != 0
+    assert "add-json" not in (cli.claude_log.read_text() if cli.claude_log.exists() else "")
+
+    cli.run("start", "--profile", "admin", check=True)
+    port = cli.instances()["chrome.admin"]["port"]
+    cli.run("mcp", "on", str(cli.project), "--instance", "chrome.admin", check=True)
+    lines = cli.claude_log.read_text().splitlines()
+    add = [l for l in lines if l.startswith("mcp add-json")]
+    assert len(add) == 1
+    prefix = "mcp add-json -s local browser-handler-chrome-admin "
+    assert add[0].startswith(prefix)
+    cfg = json.loads(add[0][len(prefix):])
+    assert cfg["args"][-2:] == ["--browserUrl", f"http://127.0.0.1:{port}"]
+
+    cli.run("mcp", "off", "--instance", "chrome.admin", str(cli.project), check=True)
+    assert "mcp remove -s local browser-handler-chrome-admin" in cli.claude_log.read_text()
+
+
+def test_mcp_por_defecto(cli):
+    cli.run("mcp", "on", str(cli.project), check=True)
+    add = [l for l in cli.claude_log.read_text().splitlines() if l.startswith("mcp add-json")]
+    prefix = "mcp add-json -s local browser-handler "
+    assert len(add) == 1 and add[0].startswith(prefix)
+    assert json.loads(add[0][len(prefix):])["args"][-1] == "http://127.0.0.1:9222"

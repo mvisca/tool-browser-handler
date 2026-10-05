@@ -1,34 +1,48 @@
 #!/bin/bash
-# Navegador de desarrollo con CDP (Chrome, Brave o Chromium), perfil aparte por navegador, solo 127.0.0.1. Uso:
-#   browser-handler start [navegador]   lanza (si ya corre uno, muestra el estado)
-#   browser-handler stop                cierra por PID (no toca los navegadores normales)
-#   browser-handler status [--json]     estado propio + cualquier otro navegador con puerto de depuración abierto
+# Navegador de desarrollo (Chrome, Brave o Chromium) detrás de un proxy CDP con aprobación humana, solo 127.0.0.1.
+# Instancia = navegador + perfil: "chrome" (perfil default) o "chrome.<perfil>". Cada una en su puerto (9222-9231). Uso:
+#   browser-handler start [navegador] [--profile P]   lanza una instancia (si ya corre, muestra el estado)
+#   browser-handler stop [instancia|--all]            la cierra (sin nombre: la única en marcha)
+#   browser-handler status [--json]     instancias, pausa, pendientes + otros navegadores con puerto de depuración
+#   browser-handler pause | resume      humano al control: el proxy rechaza todo comando / vuelve a dejar pasar
+#   browser-handler whitelist [list|add M|rm M]   métodos CDP aprobados sin consultar (M: Dominio.metodo[*])
+#   browser-handler actions [n]         últimas n acciones del log (20)
 #   browser-handler use [navegador]     muestra o fija el navegador por defecto
 #   browser-handler list                navegadores soportados y cuáles están instalados
-#   browser-handler log [n]             últimas líneas del log del navegador
-#   browser-handler clean [navegador]   borra el perfil de ese navegador, o todos (cierra antes el que lo use)
+#   browser-handler log [n]             últimas líneas del log del navegador más reciente
+#   browser-handler clean [nombre]      borra ese perfil, o todos (cierra antes la instancia que lo use)
 #   browser-handler sessions            sesiones de Claude Code registradas (las vivas)
-#   browser-handler mcp [on|off] [dir]  registra/quita el MCP browser-handler en el proyecto dir (por defecto: cwd),
-#                                   scope local de Claude Code (~/.claude.json): no crea ficheros en el proyecto
+#   browser-handler mcp [on|off] [dir] [--instance NOMBRE]
+#                                   registra/quita el MCP en el proyecto dir (por defecto: cwd), scope local de
+#                                   Claude Code (~/.claude.json): sin --instance, browser-handler contra 9222;
+#                                   con --instance (en marcha), browser-handler-<nombre con . → -> contra su puerto
 #   browser-handler -h | --help         esta ayuda
 # Hooks de Claude Code (leen el JSON del hook por stdin):
 #   browser-handler session-start       registra la sesión
-#   browser-handler session-end         la quita; si era la última (y no fue /clear): stop + clean, en segundo plano
+#   browser-handler session-end         la quita; si era la última (y no fue /clear): stop --all + clean, en segundo plano
 # Navegadores: chrome · brave · chromium. Por defecto: el de `use`, si no el primero instalado en ese orden.
-# Salida de status: 0 activo · 3 parado · 2 hay un puerto expuesto fuera de loopback (propio o ajeno).
-# Variables: BROWSER_HANDLER_PORT (9222), BROWSER_HANDLER (navegador), BROWSER_HANDLER_BIN (binario explícito).
+# Salida de status: 0 alguna instancia activa · 3 parado · 2 hay un puerto expuesto fuera de loopback.
+# Variables: BROWSER_HANDLER (navegador), BROWSER_HANDLER_BIN (binario explícito),
+#   BROWSER_HANDLER_STATE_DIR (~/.local/state/browser-handler), BROWSER_HANDLER_DATA_DIR (~/.local/share/browser-handler).
 set -euo pipefail
-PORT="${BROWSER_HANDLER_PORT:-9222}"
-DATA="$HOME/.local/share/browser-handler"
-STATE_DIR="$HOME/.local/state/browser-handler"
-PIDFILE="$STATE_DIR/pid"          # "<pid> <navegador>"
+PORT=9222                        # puerto de la instancia por defecto para el MCP sin --instance
+PORT_LAST=9231
+DATA="${BROWSER_HANDLER_DATA_DIR:-$HOME/.local/share/browser-handler}"
+STATE_DIR="${BROWSER_HANDLER_STATE_DIR:-$HOME/.local/state/browser-handler}"
+INST_DIR="$STATE_DIR/instances"  # <nombre>.json, lo escribe el proxy cuando está listo
+PIDFILE="$STATE_DIR/pid"          # versión anterior: "<pid> <navegador>" (solo para migrar)
 DEFAULT_FILE="$STATE_DIR/browser"
-LOG="$STATE_DIR/browser.log"
+LOG="$STATE_DIR/browser.log"      # versión anterior
+PAUSED="$STATE_DIR/paused"
+WHITELIST="$STATE_DIR/whitelist"
+ACTIONS="$STATE_DIR/actions.jsonl"
 SESSIONS="$STATE_DIR/sessions"   # un fichero por sesión de Claude Code: "<pid de claude> <cwd>"
 REAP_GRACE=5                     # s de espera tras la última sesión (cubre un reinicio rápido)
-CDP="http://127.0.0.1:$PORT"
 BROWSERS="chrome brave chromium"
+METHOD_RE='^[A-Z][A-Za-z]+\.[A-Za-z]+\*?$'   # la misma que gate.py
+PROFILE_RE='^[a-z0-9][a-z0-9_-]*$'
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+PY="$REPO/.venv/bin/python"
 
 say() { echo "browser-handler: $*"; }
 die() { echo "browser-handler: $*" >&2; exit 1; }
@@ -57,13 +71,47 @@ default_browser() {
 
 profile_of() { echo "$DATA/$1"; }
 
-# "<pid> <navegador>" solo si sigue vivo y es el navegador con nuestro perfil (evita PID reciclado).
-own() {
+# Campos de los ficheros de instancia (una línea de JSON escrita por el proxy).
+jstr() { sed -n "s/.*\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -1; }
+jnum() { sed -n "s/.*\"$2\": *\([0-9][0-9]*\).*/\1/p" "$1" | head -1; }
+
+# "<nombre> <puerto> <pid proxy> <pid navegador>" por instancia viva; borra los ficheros huérfanos.
+instances() {
+  local f name pid
+  for f in "$INST_DIR"/*.json; do
+    [ -f "$f" ] || continue
+    name=$(basename "$f" .json)
+    pid=$(jnum "$f" pid)
+    if [ -n "$pid" ] && ps -p "$pid" -ww -o command= 2>/dev/null \
+        | grep -F -- "browser-handler-proxy" | grep -qF -- "--instance $name "; then
+      echo "$name $(jnum "$f" port) $pid $(jnum "$f" browser_pid)"
+    else
+      rm -f "$f"
+    fi
+  done
+}
+
+instance_line() { instances | awk -v n="$1" '$1 == n'; }
+
+# Versión anterior (un navegador sin proxy): "<pid> <navegador>" si sigue vivo con nuestro perfil.
+legacy_own() {
   local pid b
   [ -f "$PIDFILE" ] && read -r pid b <"$PIDFILE" || return 1
   [ -n "${b:-}" ] || return 1
   ps -p "$pid" -ww -o command= 2>/dev/null | grep -qF -- "--user-data-dir=$(profile_of "$b")" || return 1
   echo "$pid $b"
+}
+
+legacy_stop() {
+  local pid b i
+  read -r pid b <<< "$(legacy_own || true)"
+  if [ -n "$pid" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    for i in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
+    kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
+    say "parado ($b, pid $pid, versión anterior)"
+  fi
+  rm -f "$PIDFILE"
 }
 
 # Procesos principales (sin --type=, que son helpers) lanzados con --remote-debugging-port.
@@ -74,6 +122,8 @@ debug_pids() {
 
 listen_addrs() { lsof -nP -a -p "$1" -iTCP -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' || true; }
 
+port_busy() { lsof -nP -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1; }
+
 is_loopback() {
   case "${1%:*}" in 127.*|"[::1]"|localhost) return 0 ;; *) return 1 ;; esac
 }
@@ -82,17 +132,31 @@ proc_name() { basename "$(ps -p "$1" -o comm= 2>/dev/null)"; }
 
 json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 
+inst_browser() { echo "${1%%.*}"; }
+inst_profile() { case "$1" in *.*) echo "${1#*.}" ;; *) echo default ;; esac; }
+
+# Pestañas y aprobaciones pendientes de una instancia (vía su proxy).
+inst_tabs() { curl -sf --max-time 1 "http://127.0.0.1:$1/json/list" | grep -o '"type": *"page"' | grep -c . || true; }
+inst_pending() {
+  local p
+  p=$(curl -sf --max-time 1 "http://127.0.0.1:$1/_browser-handler/state" \
+    | sed -n 's/.*"pending": *\(\[.*\]\), *"clients".*/\1/p' || true)
+  echo "${p:-[]}"
+}
+
 status() {
-  local fmt="${1:-text}" own_pid="" own_b="" exposed=0 own_exposed=0 others="" first=1 pid addrs="" a ver="" tabs=0 b
-  read -r own_pid own_b <<< "$(own || true)"
-  if [ -n "$own_pid" ]; then
-    addrs=$(listen_addrs "$own_pid")
-    for a in $addrs; do is_loopback "$a" || { exposed=1; own_exposed=1; }; done
-    ver=$(curl -sf --max-time 1 "$CDP/json/version" | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p' || true)
-    tabs=$(curl -sf --max-time 1 "$CDP/json/list" | grep -c '"type": *"page"' || true)
-  fi
+  local fmt="${1:-text}" exposed=0 own_exposed=0 others="" first=1 pid addrs a ver="" b name port bpid
+  local insts ours="" def own_line="" tabs pending npend
+  insts=$(instances)
+  def=$(default_browser || true)
+  while read -r name port pid bpid; do
+    [ -n "$name" ] || continue
+    ours="$ours $pid $bpid "
+    for a in $(listen_addrs "$pid"); do is_loopback "$a" || { exposed=1; own_exposed=1; }; done
+    [ "$name" = "$def" ] && own_line="$name $port $pid $bpid"
+  done <<< "$insts"
   for pid in $(debug_pids); do
-    [ "$pid" = "$own_pid" ] && continue
+    case "$ours" in *" $pid "*) continue ;; esac
     for a in $(listen_addrs "$pid"); do
       is_loopback "$a" || exposed=1
       others="$others$pid $(is_loopback "$a" && echo loopback || echo EXPUESTO) $a $(proc_name "$pid" | tr ' ' '_')
@@ -101,16 +165,27 @@ status() {
   done
 
   if [ "$fmt" = json ]; then
-    printf '{"port":%s,"default":%s,"exposed":%s,"installed":[' "$PORT" \
-      "$(json_str "$(default_browser || true)")" "$([ $exposed = 1 ] && echo true || echo false)"
+    printf '{"port":%s,"default":%s,"exposed":%s,"paused":%s,"installed":[' "$PORT" "$(json_str "$def")" \
+      "$([ $exposed = 1 ] && echo true || echo false)" "$([ -f "$PAUSED" ] && echo true || echo false)"
     first=1
     for b in $BROWSERS; do bin_of "$b" >/dev/null || continue; [ $first = 1 ] || printf ','; first=0; json_str "$b"; done
+    printf '],"instances":['
+    first=1
+    while read -r name port pid bpid; do
+      [ -n "$name" ] || continue
+      [ $first = 1 ] || printf ','; first=0
+      printf '{"name":%s,"browser":%s,"profile":%s,"port":%s,"pid":%s,"browser_pid":%s,"tabs":%s,"pending":%s}' \
+        "$(json_str "$name")" "$(json_str "$(inst_browser "$name")")" "$(json_str "$(inst_profile "$name")")" \
+        "$port" "$pid" "${bpid:-null}" "$(inst_tabs "$port")" "$(inst_pending "$port")"
+    done <<< "$insts"
+    # own: la instancia por defecto con el formato anterior (lo usa el icono)
     printf '],"own":'
-    if [ -n "$own_pid" ]; then
-      printf '{"pid":%s,"name":%s,"profile":%s,"addrs":[' "$own_pid" "$(json_str "$own_b")" \
-        "$(json_str "$(profile_of "$own_b")")"
-      first=1; for a in $addrs; do [ $first = 1 ] || printf ','; first=0; json_str "$a"; done
-      printf '],"browser":%s,"tabs":%s}' "$(json_str "$ver")" "${tabs:-0}"
+    if [ -n "$own_line" ]; then
+      read -r name port pid bpid <<< "$own_line"
+      ver=$(curl -sf --max-time 1 "http://127.0.0.1:$port/json/version" | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p' || true)
+      printf '{"pid":%s,"name":%s,"profile":%s,"addrs":[%s],"browser":%s,"tabs":%s}' "${bpid:-$pid}" \
+        "$(json_str "$name")" "$(json_str "$(profile_of "$name")")" "$(json_str "127.0.0.1:$port")" \
+        "$(json_str "$ver")" "$(inst_tabs "$port")"
     else
       printf 'null'
     fi
@@ -138,12 +213,18 @@ status() {
     done <<< "$(profiles)"
     printf ']}\n'
   else
-    if [ -n "$own_pid" ]; then
-      say "activo · $own_b · pid $own_pid · ${addrs//$'\n'/ } · ${ver:-?} · $tabs pestañas"
-      echo "  perfil: $(profile_of "$own_b")"
+    if [ -n "$insts" ]; then
+      while read -r name port pid bpid; do
+        tabs=$(inst_tabs "$port")
+        pending=$(inst_pending "$port")
+        npend=$(printf '%s' "$pending" | grep -o '"method"' | grep -c . || true)
+        say "activo · $name · 127.0.0.1:$port · pid $pid · $tabs pestañas · $npend pendientes"
+        [ "$npend" = 0 ] || printf '%s' "$pending" | grep -o '"method": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/    esperando aprobación: \1/'
+      done <<< "$insts"
     else
-      say "parado (puerto $PORT · por defecto: $(default_browser || echo ninguno instalado))"
+      say "parado (por defecto: ${def:-ninguno instalado})"
     fi
+    [ -f "$PAUSED" ] && echo "  PAUSADO (humano al control)"
     while read -r pid kind a name; do
       [ -n "$pid" ] || continue
       if [ "$kind" = EXPUESTO ]; then
@@ -152,59 +233,110 @@ status() {
         echo "  · ajeno: pid $pid (${name//_/ }) escucha en $a"
       fi
     done <<< "$others"
-    [ $own_exposed = 1 ] && echo "  ⚠ el propio escucha fuera de loopback"
+    [ $own_exposed = 1 ] && echo "  ⚠ un proxy propio escucha fuera de loopback"
     echo "  sesiones de Claude Code: $(live_sessions | grep -c . || true) · perfiles: $(profiles | awk '{printf "%s%s (%d MB)", (NR>1 ? ", " : ""), $1, $2/1024} END {if (!NR) printf "ninguno"}')"
   fi
   [ $exposed = 1 ] && return 2
-  [ -n "$own_pid" ] && return 0
+  [ -n "$insts" ] && return 0
   return 3
 }
 
+# Primer puerto libre del rango: ni escuchando en la máquina ni asignado a una instancia nuestra.
+free_port() {
+  local p used
+  used=" $(instances | awk '{printf "%s ", $2}')"
+  for p in $(seq "$1" "$PORT_LAST"); do
+    case "$used" in *" $p "*) continue ;; esac
+    port_busy "$p" && continue
+    echo "$p"; return 0
+  done
+  return 1
+}
+
 start() {
-  local b bin profile pid i a
-  if own >/dev/null; then status; return 0; fi
-  b="${1:-$(default_browser)}" || die "no hay ningún navegador soportado instalado ($BROWSERS)"
+  local b="" prof=default name bin profile port next=9222 pid i log
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --profile) [ $# -ge 2 ] || die "falta el nombre de perfil"; prof="$2"; shift 2 ;;
+      --profile=*) prof="${1#--profile=}"; shift ;;
+      -*) die "opción desconocida: $1" ;;
+      *) [ -z "$b" ] || die "uso: browser-handler start [navegador] [--profile P]"; b="$1"; shift ;;
+    esac
+  done
+  [ -n "$b" ] || b=$(default_browser) || die "no hay ningún navegador soportado instalado ($BROWSERS)"
   case " $BROWSERS " in *" $b "*) ;; *) die "navegador desconocido: $b (opciones: $BROWSERS)" ;; esac
+  printf '%s' "$prof" | grep -Eq "$PROFILE_RE" || die "perfil inválido: $prof (minúsculas, dígitos, _ y -)"
+  if [ "$prof" = default ]; then name="$b"; else name="$b.$prof"; fi
+  if [ -n "$(instance_line "$name")" ]; then status || true; return 0; fi
+  legacy_stop >/dev/null
   bin="${BROWSER_HANDLER_BIN:-$(bin_of "$b" || true)}"
   [ -n "$bin" ] && [ -x "$bin" ] || die "$b no está instalado"
-  if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-    die "el puerto $PORT ya está ocupado: $(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN | tail -n +2 | awk '{print $1" pid "$2" "$9}')"
-  fi
-  profile=$(profile_of "$b")
-  mkdir -p "$profile" "$STATE_DIR"
-  # Sin --remote-debugging-address: enlaza a 127.0.0.1. nohup + disown: sobrevive al shell.
-  # --user-data-dir propio es obligatorio desde Chromium 136 (con el perfil por defecto se ignora el puerto).
-  # --use-mock-keychain (macOS): el perfil dev no lee ni escribe el llavero del usuario.
-  nohup "$bin" \
-    --remote-debugging-port="$PORT" \
-    --user-data-dir="$profile" \
-    --no-first-run --no-default-browser-check \
-    $([ "$(uname)" = Darwin ] && echo --use-mock-keychain) \
-    >"$LOG" 2>&1 </dev/null &
-  pid=$!
-  disown "$pid" 2>/dev/null || true
-  echo "$pid $b" >"$PIDFILE"
-  for i in $(seq 1 40); do
-    curl -sf --max-time 1 "$CDP/json/version" >/dev/null && break
-    kill -0 "$pid" 2>/dev/null || die "$b terminó al arrancar; ver: browser-handler log"
-    sleep 0.5
-  done
-  curl -sf --max-time 1 "$CDP/json/version" >/dev/null || { stop >/dev/null; die "CDP no respondió en 20 s; ver: browser-handler log"; }
-  for a in $(listen_addrs "$pid"); do
-    is_loopback "$a" || { stop >/dev/null; die "escuchaba en $a (fuera de loopback); cerrado"; }
+  [ -x "$PY" ] || die "falta $PY (ejecutar install.sh)"
+  profile=$(profile_of "$name")
+  mkdir -p "$profile" "$INST_DIR"
+  log="$STATE_DIR/$name.proxy.log"
+  while :; do
+    port=$(free_port "$next") || die "no hay puertos libres entre 9222 y $PORT_LAST"
+    # El proxy lanza el navegador con --remote-debugging-pipe y sirve CDP solo en 127.0.0.1:$port.
+    nohup "$PY" "$REPO/bin/browser-handler-proxy" --instance "$name" --port "$port" \
+      --browser-bin "$bin" --profile-dir "$profile" >>"$log" 2>&1 </dev/null &
+    pid=$!
+    disown "$pid" 2>/dev/null || true
+    for i in $(seq 1 80); do
+      [ -f "$INST_DIR/$name.json" ] && break
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.25
+    done
+    [ -f "$INST_DIR/$name.json" ] && break
+    if ! kill -0 "$pid" 2>/dev/null && tail -n 3 "$log" | grep -q "puerto $port ocupado"; then
+      next=$((port + 1)); continue   # otro lo tomó entre la comprobación y el arranque
+    fi
+    kill -TERM "$pid" 2>/dev/null || true
+    echo "browser-handler: $name no arrancó en 20 s; últimas líneas de $log:" >&2
+    tail -n 15 "$log" >&2 || true
+    exit 1
   done
   status || true
 }
 
-stop() {
-  local pid b i
-  read -r pid b <<< "$(own || true)"
-  [ -n "$pid" ] || { rm -f "$PIDFILE"; say "parado"; return 0; }
+# SIGTERM al proxy (cierra él el navegador); 10 s de margen y luego SIGKILL a lo que quede.
+stop_one() {
+  local name="$1" f port pid bpid profile i
+  f="$INST_DIR/$name.json"
+  read -r _ port pid bpid <<< "$(instance_line "$name")"
+  [ -n "${pid:-}" ] || { say "$name no está en marcha"; return 0; }
+  profile=$(jstr "$f" profile_dir)
   kill -TERM "$pid" 2>/dev/null || true
-  for i in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done
-  kill -0 "$pid" 2>/dev/null && kill -KILL "$pid" 2>/dev/null || true
-  rm -f "$PIDFILE"
-  say "parado ($b, pid $pid)"
+  for i in $(seq 1 40); do [ -f "$f" ] || break; sleep 0.25; done
+  if [ -f "$f" ] || kill -0 "$pid" 2>/dev/null; then
+    kill -KILL "$pid" 2>/dev/null || true
+    rm -f "$f"
+  fi
+  # El navegador solo se mata si sigue siendo el nuestro (mismo perfil; evita PID reciclado)
+  if [ -n "${bpid:-}" ] && [ -n "$profile" ] \
+      && ps -p "$bpid" -ww -o command= 2>/dev/null | grep -qF -- "--user-data-dir=$profile"; then
+    sleep 0.5
+    kill -0 "$bpid" 2>/dev/null && kill -KILL "$bpid" 2>/dev/null || true
+  fi
+  say "parado ($name, pid $pid)"
+}
+
+stop() {
+  local arg="${1:-}" names n
+  case "$arg" in
+    --all)
+      legacy_stop
+      names=$(instances | awk '{print $1}')
+      [ -n "$names" ] || { say "parado"; return 0; }
+      for n in $names; do stop_one "$n"; done ;;
+    "")
+      legacy_stop
+      names=$(instances | awk '{print $1}')
+      n=$(printf '%s\n' "$names" | grep -c . || true)
+      [ "$n" -le 1 ] || die "hay $n instancias en marcha ($(echo $names)): indicar cuál o --all"
+      if [ -n "$names" ]; then stop_one "$names"; else say "parado"; fi ;;
+    *) stop_one "$arg" ;;
+  esac
 }
 
 # "<nombre> <KB>" por perfil guardado.
@@ -217,19 +349,66 @@ profiles() {
 }
 
 clean() {
-  local names="${1:-}" n pid b kb freed=0
+  local names="${1:-}" n kb lb
   [ -n "$names" ] || names=$(profiles | awk '{print $1}')
   [ -n "$names" ] || { say "no hay perfiles"; return 0; }
-  read -r pid b <<< "$(own || true)"
+  read -r _ lb <<< "$(legacy_own || true)"
   for n in $names; do
     case "$n" in */*|.*|"") die "nombre de perfil inválido: $n" ;; esac
     [ -d "$DATA/$n" ] || { say "no existe el perfil $n"; continue; }
-    [ "$n" = "${b:-}" ] && stop >/dev/null
+    [ -n "$(instance_line "$n")" ] && stop_one "$n" >/dev/null
+    [ "$n" = "${lb:-}" ] && legacy_stop >/dev/null
     kb=$(du -sk "$DATA/$n" | awk '{print $1}')
     rm -rf "${DATA:?}/$n"
-    freed=$((freed + kb))
     say "perfil $n borrado ($((kb / 1024)) MB)"
   done
+}
+
+# --- control humano: pausa, whitelist, acciones
+
+whitelist_file() {
+  [ -f "$WHITELIST" ] && return 0
+  mkdir -p "$STATE_DIR"
+  cp "$REPO/share/whitelist.seed" "$WHITELIST"
+}
+
+whitelist() {
+  local action="${1:-list}" m="${2:-}" tmp
+  whitelist_file
+  case "$action" in
+    list) grep -v '^[[:space:]]*#' "$WHITELIST" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//' | grep . || true ;;
+    add|rm)
+      printf '%s' "$m" | grep -Eq "$METHOD_RE" && [ "$(printf '%s' "$m" | wc -l | tr -d ' ')" = 0 ] \
+        || die "método inválido: '$m' (formato Dominio.metodo, comodín * solo al final)"
+      if [ "$action" = add ]; then
+        grep -qxF -- "$m" "$WHITELIST" && { say "$m ya estaba"; return 0; }
+        [ -z "$(tail -c 1 "$WHITELIST")" ] || echo >>"$WHITELIST"
+        echo "$m" >>"$WHITELIST"
+        say "$m añadido"
+      else
+        grep -qxF -- "$m" "$WHITELIST" || die "$m no está en la whitelist"
+        tmp="$WHITELIST.tmp$$"
+        grep -vxF -- "$m" "$WHITELIST" >"$tmp" || true
+        mv "$tmp" "$WHITELIST"
+        say "$m quitado"
+      fi ;;
+    *) die "uso: browser-handler whitelist [list|add <metodo>|rm <metodo>]" ;;
+  esac
+}
+
+actions() {
+  local n="${1:-20}"
+  case "$n" in ""|*[!0-9]*) die "uso: browser-handler actions [n]" ;; esac
+  [ -f "$ACTIONS" ] || { say "sin acciones todavía"; return 0; }
+  tail -n "$n" "$ACTIONS" | "$PY" -c '
+import json, sys
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    print(e.get("ts", "?"), e.get("instance", "?"), e.get("decision", "?"), e.get("method", "?"))
+'
 }
 
 # --- sesiones de Claude Code (hooks SessionStart / SessionEnd)
@@ -282,7 +461,7 @@ session_end() {
 }
 
 # Tras cerrarse una sesión: espera a que su proceso salga y, si no queda ninguna sesión ni ningún
-# proceso `claude`, cierra el navegador y borra todos los perfiles.
+# proceso `claude`, cierra todas las instancias y borra todos los perfiles.
 reap() {
   local ending="${1:-}" i
   if [ -n "$ending" ]; then
@@ -291,8 +470,8 @@ reap() {
   sleep "$REAP_GRACE"
   [ -z "$(live_sessions)" ] || return 0
   pgrep -x claude >/dev/null && return 0
-  echo "$(date '+%F %T') última sesión cerrada: stop + clean"
-  stop
+  echo "$(date '+%F %T') última sesión cerrada: stop --all + clean"
+  stop --all
   clean
 }
 
@@ -311,38 +490,70 @@ list() {
   done
 }
 
-# MCP chrome-devtools contra $PORT, con la definición de mcp/browser-handler.mcp.json del repo.
+# Log del navegador: el de la instancia con actividad más reciente (o el de la versión anterior).
+show_log() {
+  local f
+  f=$(ls -t "$STATE_DIR"/*.browser.log "$LOG" 2>/dev/null | head -1 || true)
+  [ -n "$f" ] || { say "sin log todavía"; return 0; }
+  tail -n "${1:-40}" "$f"
+}
+
+# MCP chrome-devtools con la definición de mcp/browser-handler.mcp.json del repo; por instancia, su puerto.
 mcp() {
-  local action="${1:-}" dir="${2:-$PWD}" json
+  local action="" dir="" inst="" server=browser-handler port="$PORT" json
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --instance) [ $# -ge 2 ] || die "falta el nombre de instancia"; inst="$2"; shift 2 ;;
+      --instance=*) inst="${1#--instance=}"; shift ;;
+      *) if [ -z "$action" ]; then action="$1"; elif [ -z "$dir" ]; then dir="$1"; else die "uso: browser-handler mcp [on|off] [dir] [--instance NOMBRE]"; fi; shift ;;
+    esac
+  done
+  [ "$action" = "-" ] && action=""
+  dir="${dir:-$PWD}"
+  case "$action" in on|off|"") ;; *) die "uso: browser-handler mcp [on|off] [dir] [--instance NOMBRE]" ;; esac
+  if [ -n "$inst" ]; then
+    printf '%s' "$inst" | grep -Eq '^[a-z]+(\.[a-z0-9][a-z0-9_-]*)?$' || die "instancia inválida: $inst"
+    server="browser-handler-${inst//./-}"
+  fi
   command -v claude >/dev/null || die "falta el CLI claude"
   [ -d "$dir" ] || die "no existe: $dir"
   cd "$dir"
   case "$action" in
     on)
+      if [ -n "$inst" ]; then
+        read -r _ port _ <<< "$(instance_line "$inst")"
+        [ -n "${port:-}" ] || die "la instancia $inst no está en marcha (browser-handler start ... primero)"
+      fi
       command -v npx >/dev/null || say "aviso: falta npx (Node); el servidor no arrancará"
-      json=$(/usr/bin/python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["mcpServers"]["browser-handler"]))' \
-        "$REPO/mcp/browser-handler.mcp.json")
-      claude mcp remove -s local browser-handler >/dev/null 2>&1 || true
-      claude mcp add-json -s local browser-handler "$json" >/dev/null
-      say "MCP activado en $dir (reabrir Claude Code ahí; tools mcp__browser-handler__*)" ;;
+      json=$(/usr/bin/python3 -c '
+import json, sys
+s = json.load(open(sys.argv[1]))["mcpServers"]["browser-handler"]
+s["args"] = [a.replace("http://127.0.0.1:9222", "http://127.0.0.1:" + sys.argv[2]) for a in s["args"]]
+print(json.dumps(s))' "$REPO/mcp/browser-handler.mcp.json" "$port")
+      claude mcp remove -s local "$server" >/dev/null 2>&1 || true
+      claude mcp add-json -s local "$server" "$json" >/dev/null
+      say "MCP $server (puerto $port) activado en $dir (reabrir Claude Code ahí; tools mcp__${server}__*)" ;;
     off)
-      claude mcp remove -s local browser-handler >/dev/null 2>&1 && say "MCP quitado de $dir" || say "MCP no estaba en $dir" ;;
+      claude mcp remove -s local "$server" >/dev/null 2>&1 && say "MCP $server quitado de $dir" || say "MCP $server no estaba en $dir" ;;
     "")
-      claude mcp get browser-handler 2>/dev/null || say "MCP no configurado en $dir" ;;
-    *) die "uso: browser-handler mcp [on|off] [dir]" ;;
+      claude mcp get "$server" 2>/dev/null || say "MCP $server no configurado en $dir" ;;
   esac
 }
 
 case "${1:-status}" in
-  start)  start "${2:-}" ;;
-  stop)   stop ;;
+  start)  shift; start "$@" ;;
+  stop)   stop "${2:-}" ;;
   status) if [ "${2:-}" = --json ]; then status json; else status; fi ;;
+  pause)  mkdir -p "$STATE_DIR"; touch "$PAUSED"; say "PAUSADO: el proxy rechaza todo comando (browser-handler resume para seguir)" ;;
+  resume) rm -f "$PAUSED"; say "reanudado" ;;
+  whitelist) whitelist "${2:-list}" "${3:-}" ;;
+  actions) actions "${2:-20}" ;;
   use)    use "${2:-}" ;;
   list)   list ;;
-  log)    tail -n "${2:-40}" "$LOG" 2>/dev/null || say "sin log todavía" ;;
+  log)    show_log "${2:-40}" ;;
   clean)  clean "${2:-}" ;;
   sessions) live_sessions | awk '{id=$1; pid=$2; $1=$2=""; sub(/^  /, ""); print "  " substr(id,1,8) " · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
-  mcp)    mcp "${2:-}" "${3:-}" ;;
+  mcp)    shift; mcp "$@" ;;
   session-start) session_start ;;
   session-end)   session_end ;;
   _reap)  reap "${2:-}" ;;
