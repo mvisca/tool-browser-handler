@@ -265,7 +265,8 @@ def test_mcp_instancia(cli):
     prefix = "mcp add-json -s local browser-handler-chrome-admin "
     assert add[0].startswith(prefix)
     cfg = json.loads(add[0][len(prefix):])
-    assert cfg["args"][-2:] == ["--browserUrl", f"http://127.0.0.1:{port}"]
+    assert cfg["command"] == str(CLI)
+    assert cfg["args"] == ["mcp-serve", "--instance", "chrome.admin"]
 
     cli.run("mcp", "off", "--instance", "chrome.admin", str(cli.project), check=True)
     assert "mcp remove -s local browser-handler-chrome-admin" in cli.claude_log.read_text()
@@ -276,4 +277,4 @@ def test_mcp_por_defecto(cli):
     add = [l for l in cli.claude_log.read_text().splitlines() if l.startswith("mcp add-json")]
     prefix = "mcp add-json -s local browser-handler "
     assert len(add) == 1 and add[0].startswith(prefix)
-    assert json.loads(add[0][len(prefix):])["args"][-1] == f"http://127.0.0.1:{cli.base}"
+    assert json.loads(add[0][len(prefix):]) == {"command": str(CLI), "args": ["mcp-serve"]}

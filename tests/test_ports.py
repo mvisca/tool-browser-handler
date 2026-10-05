@@ -168,7 +168,7 @@ def test_mcp_instancia_sin_arrancar(cli):
     prefix = "mcp add-json -s local browser-handler-chrome-admin "
     add = mcp_adds(cli)
     assert len(add) == 1 and add[0].startswith(prefix)
-    assert json.loads(add[0][len(prefix):])["args"][-1] == f"http://127.0.0.1:{cli.base + 3}"
+    assert json.loads(add[0][len(prefix):])["args"] == ["mcp-serve", "--instance", "chrome.admin"]
 
 
 def test_mcp_por_defecto_sigue_a_use(cli):
@@ -178,7 +178,8 @@ def test_mcp_por_defecto_sigue_a_use(cli):
     prefix = "mcp add-json -s local browser-handler "
     add = mcp_adds(cli)
     assert len(add) == 1 and add[0].startswith(prefix)
-    assert json.loads(add[0][len(prefix):])["args"][-1] == f"http://127.0.0.1:{cli.base + 1}"
+    # El navegador por defecto (brave) se resuelve al servir; el registro conserva su puerto
+    assert json.loads(add[0][len(prefix):])["args"] == ["mcp-serve"]
 
 
 def test_ayuda_menciona_ports(cli):
