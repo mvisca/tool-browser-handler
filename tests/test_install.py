@@ -8,7 +8,7 @@ from conftest import REPO
 
 ALLOW = [f"Bash(browser-handler {c}*)" for c in
          ("start", "stop", "status", "list", "sessions", "log", "actions", "pause")]
-ASK = [f"Bash(browser-handler {c}*)" for c in ("resume", "whitelist", "clean", "mcp")]
+ASK = [f"Bash(browser-handler {c}*)" for c in ("resume", "whitelist", "clean", "mcp", "ports")]
 GH_ASK = "Bash(gh pr merge*)"
 
 

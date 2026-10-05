@@ -108,7 +108,14 @@ class Gate:
         elif self.whitelist.allows(method):
             decision = "whitelist"
         else:
-            decision = await self._ask(method, params)
+            # Deja rastro al llegar: si el cliente se va mientras espera, queda "cancelled"
+            self.log.write(self.instance, client, method, params, "requested", 0)
+            try:
+                decision = await self._ask(method, params)
+            except asyncio.CancelledError:
+                ms = int((time.monotonic() - t0) * 1000)
+                self.log.write(self.instance, client, method, params, "cancelled", ms)
+                raise
         ms = int((time.monotonic() - t0) * 1000)
         self.log.write(self.instance, client, method, params, decision, ms)
         return REASONS.get(decision)

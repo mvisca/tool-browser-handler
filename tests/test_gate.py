@@ -114,7 +114,7 @@ async def test_gate_whitelist(wl, log, state_dir, approver_log):
     g = make_gate(wl, log, state_dir)
     assert await g.check(1, "Browser.getVersion", {}) is None
     assert approver_calls(approver_log) == []
-    assert log_lines(state_dir)[-1]["decision"] == "whitelist"
+    assert [e["decision"] for e in log_lines(state_dir)] == ["whitelist"]
 
 
 async def test_gate_y(wl, log, state_dir, approver_log, monkeypatch):
@@ -124,7 +124,8 @@ async def test_gate_y(wl, log, state_dir, approver_log, monkeypatch):
     assert await g.check(1, "Page.navigate", {"url": "https://a"}) is None
     assert approver_calls(approver_log) == ["Page.navigate"]
     assert (state_dir / "whitelist").read_text() == before
-    e = log_lines(state_dir)[-1]
+    req, e = log_lines(state_dir)
+    assert req["decision"] == "requested" and req["ms"] == 0 and req["method"] == "Page.navigate"
     assert e["decision"] == "Y" and e["method"] == "Page.navigate" and e["instance"] == "default"
 
 
@@ -135,7 +136,7 @@ async def test_gate_a(wl, log, state_dir, approver_log, monkeypatch):
     assert wl.allows("Page.navigate")
     assert await g.check(1, "Page.navigate", {}) is None
     assert approver_calls(approver_log) == ["Page.navigate"]
-    assert [e["decision"] for e in log_lines(state_dir)] == ["A", "whitelist"]
+    assert [e["decision"] for e in log_lines(state_dir)] == ["requested", "A", "whitelist"]
 
 
 async def test_gate_n(wl, log, state_dir, approver_log, monkeypatch):
@@ -170,8 +171,8 @@ async def test_gate_timeout(wl, log, state_dir, approver_log, monkeypatch):
 async def test_gate_pausa(wl, log, state_dir, approver_log):
     (state_dir / "paused").touch()
     g = make_gate(wl, log, state_dir)
-    assert await g.check(1, "Browser.getVersion", {}) == "humano al control (pausa)"
-    assert log_lines(state_dir)[-1]["decision"] == "paused"
+    assert await g.check(1, "Page.navigate", {}) == "humano al control (pausa)"
+    assert [e["decision"] for e in log_lines(state_dir)] == ["paused"]
     assert approver_calls(approver_log) == []
     (state_dir / "paused").unlink()
     assert await g.check(1, "Browser.getVersion", {}) is None
@@ -187,8 +188,26 @@ async def test_gate_concurrentes_mismo_metodo(wl, log, state_dir, approver_log, 
     assert await t1 is None and await t2 is None
     assert approver_calls(approver_log) == ["Page.navigate"]
     lines = log_lines(state_dir)
-    assert sorted(e["client"] for e in lines) == [1, 2]
-    assert all(e["decision"] == "Y" for e in lines)
+    req = [e["client"] for e in lines if e["decision"] == "requested"]
+    dec = [e["client"] for e in lines if e["decision"] == "Y"]
+    assert sorted(req) == [1, 2] and sorted(dec) == [1, 2] and len(lines) == 4
+    assert g.pending == []
+
+
+async def test_gate_cancelado_mientras_espera(wl, log, state_dir, approver_log, monkeypatch):
+    monkeypatch.setenv("FAKE_ANSWER", "hang")
+    g = make_gate(wl, log, state_dir)
+    t = asyncio.create_task(g.check(7, "Page.navigate", {}))
+    for _ in range(50):
+        await asyncio.sleep(0.02)
+        if approver_calls(approver_log):
+            break
+    t.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await t
+    lines = log_lines(state_dir)
+    assert [(e["decision"], e["client"]) for e in lines] == [("requested", 7), ("cancelled", 7)]
+    assert lines[1]["ms"] >= 0
     assert g.pending == []
 
 

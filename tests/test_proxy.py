@@ -194,7 +194,7 @@ async def test_aprobador_a_agrega_y_no_vuelve_a_consultar(make_proxy, state_dir)
         await c.close()
     assert p.approver_calls() == ["Page.navigate"]
     assert "Page.navigate" in (state_dir / "whitelist").read_text().splitlines()
-    assert [l["decision"] for l in p.log_lines()] == ["A", "whitelist"]
+    assert [l["decision"] for l in p.log_lines()] == ["requested", "A", "whitelist"]
 
 
 async def test_aprobador_n_deniega_y_no_llega(make_proxy):
@@ -210,7 +210,7 @@ async def test_aprobador_n_deniega_y_no_llega(make_proxy):
         assert 7 not in [x.get("id") for x in c.events]
     finally:
         await c.close()
-    assert p.log_lines()[0]["decision"] == "N"
+    assert [l["decision"] for l in p.log_lines()[:2]] == ["requested", "N"]
 
 
 async def test_aprobador_colgado_timeout(make_proxy):
@@ -223,7 +223,7 @@ async def test_aprobador_colgado_timeout(make_proxy):
         assert r["error"]["message"] == "browser-handler: sin respuesta del humano (timeout)"
     finally:
         await c.close()
-    assert p.log_lines()[0]["decision"] == "timeout"
+    assert [l["decision"] for l in p.log_lines()] == ["requested", "timeout"]
 
 
 async def test_pausa_y_resume(make_proxy, state_dir):

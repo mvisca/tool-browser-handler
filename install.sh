@@ -36,7 +36,7 @@ for event, arg in (("SessionStart", "session-start"), ("SessionEnd", "session-en
 # Consultas y arranque sin prompt; lo que relaja la protección o escribe config, con prompt.
 rules = {
     "allow": ["start", "stop", "status", "list", "sessions", "log", "actions", "pause"],
-    "ask": ["resume", "whitelist", "clean", "mcp"],
+    "ask": ["resume", "whitelist", "clean", "mcp", "ports"],
 }
 perms = d.setdefault("permissions", {})
 for kind, subs in rules.items():

@@ -242,10 +242,11 @@ def test_actions(cli):
     info = cli.instances()["chrome"]
     asyncio.run(ws_commands(info, ["DOM.getDocument", "Page.navigate"]))
     out = cli.run("actions", check=True).stdout.splitlines()
-    assert len(out) == 2
+    assert len(out) == 3
     assert out[0].split()[1:] == ["chrome", "whitelist", "DOM.getDocument"]
-    assert out[1].split()[1:] == ["chrome", "N", "Page.navigate"]
-    assert cli.run("actions", "1", check=True).stdout.splitlines() == out[1:]
+    assert out[1].split()[1:] == ["chrome", "requested", "Page.navigate"]
+    assert out[2].split()[1:] == ["chrome", "N", "Page.navigate"]
+    assert cli.run("actions", "1", check=True).stdout.splitlines() == out[2:]
 
 
 def test_mcp_instancia(cli):
