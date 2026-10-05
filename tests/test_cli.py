@@ -11,7 +11,6 @@ import pytest
 from conftest import REPO, TESTS
 
 CLI = REPO / "bin" / "browser-handler"
-PORTS = range(9222, 9232)
 
 
 def port_free(p):
@@ -22,6 +21,14 @@ def port_free(p):
         except OSError:
             return False
     return True
+
+
+def free_base():
+    # Rango de 10 puertos libres para BROWSER_HANDLER_PORT_BASE (no pisa 9222-9231 de la máquina)
+    for base in range(29220, 40000, 10):
+        if all(port_free(p) for p in range(base, base + 10)):
+            return base
+    raise RuntimeError("sin rango libre")
 
 
 def proxy_alive(pid):
@@ -56,6 +63,8 @@ class Env:
             "FAKE_ANSWER": "N",
             "FAKE_CLAUDE_LOG": str(self.claude_log),
         }
+        self.base = free_base()
+        self.env["BROWSER_HANDLER_PORT_BASE"] = str(self.base)
         self.seen_pids = set()
 
     def run(self, *args, check=False):
@@ -92,19 +101,14 @@ def cli(tmp_path):
     e.cleanup()
 
 
-def free_ports():
-    return [p for p in PORTS if port_free(p)]
-
-
 def test_start_dos_instancias_y_stop(cli):
-    free = free_ports()
-    assert len(free) >= 2
     cli.run("start", "--profile", "admin", check=True)
     cli.run("start", check=True)
     inst = cli.instances()
     assert set(inst) == {"chrome", "chrome.admin"}
-    assert inst["chrome.admin"]["port"] == free[0]
-    assert inst["chrome"]["port"] == free[1]
+    # Puerto por nombre, no por orden de llegada
+    assert inst["chrome"]["port"] == cli.base
+    assert inst["chrome.admin"]["port"] == cli.base + 3
     assert inst["chrome.admin"]["profile_dir"] == str(cli.data / "chrome.admin")
     assert inst["chrome"]["profile_dir"] == str(cli.data / "chrome")
     assert (cli.data / "chrome.admin").is_dir() and (cli.data / "chrome").is_dir()
@@ -214,8 +218,11 @@ def test_status_json(cli):
     assert own["addrs"] == [f"127.0.0.1:{inst['chrome']['port']}"]
     assert own["tabs"] == 1
 
+    assert d["ports"] == {"chrome": cli.base, "brave": cli.base + 1, "chromium": cli.base + 2,
+                          "chrome.admin": cli.base + 3}
+
     txt = cli.run("status").stdout
-    assert "chrome.admin" in txt and str(a["port"]) in txt
+    assert f"chrome.admin:{a['port']}" in txt and f"chrome:{cli.base}" in txt
 
 
 async def ws_commands(info, cmds):
@@ -242,12 +249,14 @@ def test_actions(cli):
 
 
 def test_mcp_instancia(cli):
+    # Sin entrada en el registro: error
     r = cli.run("mcp", "on", str(cli.project), "--instance", "chrome.admin")
     assert r.returncode != 0
     assert "add-json" not in (cli.claude_log.read_text() if cli.claude_log.exists() else "")
 
     cli.run("start", "--profile", "admin", check=True)
     port = cli.instances()["chrome.admin"]["port"]
+    assert port == cli.base + 3
     cli.run("mcp", "on", str(cli.project), "--instance", "chrome.admin", check=True)
     lines = cli.claude_log.read_text().splitlines()
     add = [l for l in lines if l.startswith("mcp add-json")]
@@ -266,4 +275,4 @@ def test_mcp_por_defecto(cli):
     add = [l for l in cli.claude_log.read_text().splitlines() if l.startswith("mcp add-json")]
     prefix = "mcp add-json -s local browser-handler "
     assert len(add) == 1 and add[0].startswith(prefix)
-    assert json.loads(add[0][len(prefix):])["args"][-1] == "http://127.0.0.1:9222"
+    assert json.loads(add[0][len(prefix):])["args"][-1] == f"http://127.0.0.1:{cli.base}"
