@@ -1,0 +1,37 @@
+#!/bin/bash
+# Diálogo del SO para aprobar un comando CDP. Uso:
+#   browser-handler-approve <instancia> <metodo> <resumen-params>
+# Imprime una letra en stdout y sale 0: N (denegar), Y (esta vez), A (siempre). Ante cualquier error: N.
+# Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; el diálogo se rinde 5 s antes, mínimo 5),
+#   BROWSER_HANDLER_APPROVE_DRYRUN=1 (no abre diálogo: AppleScript a stderr y la letra de
+#   BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER, por defecto N).
+set -euo pipefail
+trap 'echo N; exit 0' ERR
+
+[ $# -ge 2 ] || { echo N; exit 0; }
+
+# Escapa barras invertidas y comillas para un literal de AppleScript.
+esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
+
+inst="$(esc "$1")"; method="$(esc "$2")"; summary="$(esc "${3:-}")"
+
+timeout="${BROWSER_HANDLER_APPROVE_TIMEOUT:-120}"
+case "$timeout" in ''|*[!0-9]*) timeout=120 ;; esac
+give_up=$((10#$timeout - 5))
+[ "$give_up" -ge 5 ] || give_up=5
+
+script="set r to display dialog \"$inst quiere ejecutar\\n\\n$method\\n\\n$summary\" with title \"browser-handler\" buttons {\"N — denegar\", \"Y — esta vez\", \"A — siempre\"} default button 1 with icon caution giving up after $give_up
+if gave up of r then return \"N\"
+return text 1 of (button returned of r)"
+
+if [ "${BROWSER_HANDLER_APPROVE_DRYRUN:-}" = 1 ]; then
+  printf '%s\n' "$script" >&2
+  ans="${BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER:-N}"
+else
+  afplay /System/Library/Sounds/Glass.aiff >/dev/null 2>&1 &
+  ans="$(osascript -e "$script" 2>/dev/null)" || ans=N
+fi
+
+case "$ans" in N|Y|A) ;; *) ans=N ;; esac
+trap - ERR
+echo "$ans"
