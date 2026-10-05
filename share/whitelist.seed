@@ -46,3 +46,30 @@ Runtime.getProperties
 Runtime.releaseObject
 Runtime.releaseObjectGroup
 Emulation.setFocusEmulationEnabled
+
+# Arranque de chrome-devtools-mcp al abrir o adjuntar una pestaña. Si alguno se deniega,
+# el MCP guarda el error y queda inutilizable hasta reconectar (/mcp): no deben pasar por el diálogo.
+Audits.enable
+WebMCP.enable
+Profiler.enable
+Debugger.enable
+Autofill.enable
+Autofill.setAddresses
+Debugger.setSkipAllPauses
+Debugger.setPauseOnExceptions
+Debugger.setAsyncCallStackDepth
+Debugger.setBlackboxPatterns
+Debugger.setBlackboxExecutionContexts
+Log.startViolationsReport
+Runtime.getIsolateId
+Runtime.addBinding
+Page.getResourceTree
+Storage.getStorageKey
+Target.getDevToolsTarget
+Network.setAttachDebugStack
+DOM.resolveNode
+Accessibility.queryAXTree
+# Imprescindibles para que el MCP funcione (riesgo medio/alto por sí solos, pero sin ellos no arranca):
+# contexto aislado y scripts de enlace propios de Puppeteer.
+Page.createIsolatedWorld
+Page.addScriptToEvaluateOnNewDocument
