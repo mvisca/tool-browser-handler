@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""Proxy CDP de una instancia de browser-handler.
+
+Uso: browser-handler-proxy --instance NOMBRE --port PUERTO --browser-bin RUTA --profile-dir DIR [-- args del navegador]
+
+Lanza el navegador con --remote-debugging-pipe (el hijo lee comandos del fd 3 y escribe al fd 4; mensajes
+JSON terminados en \\0) y expone CDP solo en 127.0.0.1:PUERTO (HTTP + WS). Multiplexa varios clientes WS
+sobre el pipe reescribiendo ids y pasa cada comando por el Gate (pausa → whitelist → aprobador).
+Listo = escribe $BROWSER_HANDLER_STATE_DIR/instances/<instancia>.json; lo borra al salir.
+Salida: 0 normal (SIGTERM/SIGINT o el navegador murió), 3 puerto ocupado, 1 el navegador no arrancó.
+"""
+import argparse
+import asyncio
+import fcntl
+import itertools
+import json
+import os
+import re
+import secrets
+import shlex
+import signal
+import sys
+from datetime import datetime
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "lib"))
+
+from aiohttp import WSMsgType, web  # noqa: E402
+
+from browser_handler.gate import ActionLog, Gate, Whitelist  # noqa: E402
+
+STATE = Path(os.environ.get("BROWSER_HANDLER_STATE_DIR") or Path.home() / ".local/state/browser-handler")
+ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
+READY_TIMEOUT = 30
+ATTACH_METHODS = ("Target.setAutoAttach", "Target.attachToTarget")
+
+
+def parse_args(argv):
+    extra = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, extra = argv[:i], argv[i + 1:]
+    ap = argparse.ArgumentParser(prog="browser-handler-proxy")
+    ap.add_argument("--instance", required=True)
+    ap.add_argument("--port", type=int, required=True)
+    ap.add_argument("--browser-bin", required=True)
+    ap.add_argument("--profile-dir", required=True)
+    args = ap.parse_args(argv)
+    args.extra = extra
+    return args
+
+
+def error_msg(id, reason, session_id=None):
+    msg = {"id": id, "error": {"code": -32000, "message": "browser-handler: " + reason}}
+    if session_id is not None:
+        msg["sessionId"] = session_id
+    return msg
+
+
+class Client:
+    def __init__(self, name, ws):
+        self.name = name
+        self.ws = ws
+        self.out = asyncio.Queue()
+        self.tasks = set()
+        self.last_done = None  # Future del último comando: preserva el orden hacia el pipe
+        self.closed = False
+
+    def send(self, msg):
+        if not self.closed:
+            self.out.put_nowait(msg)
+
+    async def writer(self):
+        while True:
+            msg = await self.out.get()
+            if msg is None:
+                return
+            try:
+                await self.ws.send_str(json.dumps(msg))
+            except (ConnectionError, RuntimeError):
+                return
+
+
+class Proxy:
+    def __init__(self, args):
+        self.args = args
+        self.instance = args.instance
+        self.port = args.port
+        self.token = secrets.token_urlsafe(16)
+        self.inst_file = STATE / "instances" / f"{self.instance}.json"
+        approver = os.environ.get("BROWSER_HANDLER_APPROVER") or str(REPO / "bin" / "browser-handler-approve")
+        self.gate = Gate(
+            self.instance,
+            Whitelist(STATE / "whitelist", REPO / "share" / "whitelist.seed"),
+            ActionLog(STATE / "actions.jsonl"),
+            approver_cmd=shlex.split(approver),
+            paused_path=STATE / "paused",
+            timeout=int(os.environ.get("BROWSER_HANDLER_APPROVE_TIMEOUT") or 120),
+        )
+        self.clients = {}
+        self.client_seq = itertools.count(1)
+        self.pipe_seq = itertools.count(1)
+        self.inflight = {}  # pipe_id -> (Client, id original) | Future (comando interno)
+        self.sessions = {}  # sessionId -> Client
+        self.last_by_session = {}  # sessionId padre -> último Client que mandó comando por ella
+        self.last_attacher = None
+        self.proc = None
+        self.ready = asyncio.Event()
+        self.stop = asyncio.Event()
+        self.signaled = False
+        self.exit_code = 0
+
+    # --- Navegador y pipe ---
+
+    async def launch(self):
+        to_r, to_w = os.pipe()  # proxy → navegador (fd 3 del hijo)
+        from_r, from_w = os.pipe()  # navegador → proxy (fd 4 del hijo)
+
+        def child_fds():
+            # Saca primero los extremos a fds altos: dup2 directo pisaría si ya ocupan el 3 o el 4.
+            # dup2 deja 3 y 4 heredables; el resto de fds de Python son CLOEXEC.
+            a = fcntl.fcntl(to_r, fcntl.F_DUPFD_CLOEXEC, 10)
+            b = fcntl.fcntl(from_w, fcntl.F_DUPFD_CLOEXEC, 10)
+            os.dup2(a, 3)
+            os.dup2(b, 4)
+
+        cmd = [self.args.browser_bin, "--remote-debugging-pipe", f"--user-data-dir={self.args.profile_dir}",
+               "--no-first-run", "--no-default-browser-check"]
+        if sys.platform == "darwin":
+            cmd.append("--use-mock-keychain")
+        cmd += self.args.extra
+        log = open(STATE / f"{self.instance}.browser.log", "ab")
+        try:
+            self.proc = await asyncio.create_subprocess_exec(
+                *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
+                # Sin pass_fds: exigiría que 3 y 4 existan ya en el proxy; close_fds=False es seguro
+                # porque los fds de Python no son heredables.
+                close_fds=False, preexec_fn=child_fds, start_new_session=True,
+            )
+        finally:
+            log.close()
+            os.close(to_r)
+            os.close(from_w)
+        loop = asyncio.get_running_loop()
+        reader = asyncio.StreamReader(limit=2 ** 31)
+        await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(from_r, "rb", 0))
+        self.wtransport, _ = await loop.connect_write_pipe(asyncio.Protocol, os.fdopen(to_w, "wb", 0))
+        asyncio.create_task(self.read_pipe(reader))
+        asyncio.create_task(self.watch_browser())
+
+    async def watch_browser(self):
+        await self.proc.wait()
+        self.stop.set()
+
+    async def read_pipe(self, reader):
+        try:
+            while True:
+                try:
+                    raw = await reader.readuntil(b"\0")
+                except asyncio.IncompleteReadError:
+                    break
+                raw = raw[:-1]
+                if not raw.strip():
+                    continue
+                try:
+                    msg = json.loads(raw)
+                except ValueError:
+                    continue
+                self.dispatch(msg)
+        finally:
+            self.stop.set()
+
+    def pipe_send(self, msg):
+        if self.wtransport.is_closing():
+            raise ConnectionError("pipe cerrado")
+        self.wtransport.write(json.dumps(msg).encode() + b"\0")
+
+    async def internal(self, method, params=None, timeout=10):
+        # Comando propio del proxy: sin gate ni log
+        pid = next(self.pipe_seq)
+        fut = asyncio.get_running_loop().create_future()
+        self.inflight[pid] = fut
+        try:
+            self.pipe_send({"id": pid, "method": method, "params": params or {}})
+            msg = await asyncio.wait_for(fut, timeout)
+        finally:
+            self.inflight.pop(pid, None)
+        if "error" in msg:
+            raise RuntimeError(msg["error"])
+        return msg.get("result", {})
+
+    # --- Enrutado navegador → clientes ---
+
+    def dispatch(self, msg):
+        if "id" in msg:
+            owner = self.inflight.pop(msg["id"], None)
+            if isinstance(owner, asyncio.Future):
+                if not owner.done():
+                    owner.set_result(msg)
+                return
+            if owner is None:
+                return
+            client, orig_id, method = owner
+            if method == "Target.attachToTarget":
+                sid = (msg.get("result") or {}).get("sessionId")
+                if sid:
+                    self.sessions[sid] = client
+            msg["id"] = orig_id
+            client.send(msg)
+            return
+
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if method == "Target.attachedToTarget" and params.get("sessionId"):
+            parent = msg.get("sessionId")
+            owner = self.last_by_session.get(parent) if parent else self.last_attacher
+            if owner is not None:
+                self.sessions[params["sessionId"]] = owner
+
+        sid = msg.get("sessionId")
+        owner = self.sessions.get(sid) if sid else None
+        if owner is not None:
+            owner.send(msg)
+        else:
+            for c in list(self.clients.values()):
+                c.send(msg)
+
+        if method == "Target.detachedFromTarget" and params.get("sessionId"):
+            self.sessions.pop(params["sessionId"], None)
+            self.last_by_session.pop(params["sessionId"], None)
+
+    # --- Clientes → navegador ---
+
+    async def handle_command(self, client, msg, prev, done):
+        try:
+            cid = msg.get("id")
+            method = msg.get("method")
+            sid = msg.get("sessionId")
+            params = msg.get("params") or {}
+            reason = await self.gate.check(client.name, method, params)
+            if prev is not None:
+                await prev
+            if reason is not None:
+                client.send(error_msg(cid, reason, sid))
+                return
+            if client.closed:
+                return
+            pid = next(self.pipe_seq)
+            out = {"id": pid, "method": method, "params": params}
+            if sid is not None:
+                out["sessionId"] = sid
+                self.last_by_session[sid] = client
+            if method in ATTACH_METHODS:
+                self.last_attacher = client
+            self.inflight[pid] = (client, cid, method)
+            try:
+                self.pipe_send(out)
+            except ConnectionError:
+                self.inflight.pop(pid, None)
+        finally:
+            if not done.done():
+                done.set_result(None)
+
+    def accept(self, client, raw):
+        try:
+            msg = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(msg, dict):
+            return
+        if not isinstance(msg.get("method"), str) or "id" not in msg:
+            if "id" in msg:
+                client.send({"id": msg["id"], "error": {"code": -32600, "message": "browser-handler: mensaje inválido"}})
+            return
+        done = asyncio.get_running_loop().create_future()
+        prev, client.last_done = client.last_done, done
+        t = asyncio.create_task(self.handle_command(client, msg, prev, done))
+        client.tasks.add(t)
+        t.add_done_callback(client.tasks.discard)
+
+    def drop_client(self, client):
+        client.closed = True
+        self.clients.pop(client.name, None)
+        for t in list(client.tasks):
+            t.cancel()
+        for pid, owner in list(self.inflight.items()):
+            if isinstance(owner, tuple) and owner[0] is client:
+                del self.inflight[pid]
+        for d in (self.sessions, self.last_by_session):
+            for k, v in list(d.items()):
+                if v is client:
+                    del d[k]
+        if self.last_attacher is client:
+            self.last_attacher = None
+        client.out.put_nowait(None)
+
+    # --- HTTP ---
+
+    @web.middleware
+    async def guard(self, request, handler):
+        host = request.headers.get("Host", "")
+        if host not in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
+            return web.Response(status=403, text="host no permitido\n")
+        origin = request.headers.get("Origin")
+        if origin is not None and not ORIGIN_RE.match(origin):
+            return web.Response(status=403, text="origin no permitido\n")
+        return await handler(request)
+
+    async def json_version(self, request):
+        await self.ready.wait()
+        v = await self.internal("Browser.getVersion")
+        return web.json_response({
+            "Browser": v.get("product"),
+            "Protocol-Version": v.get("protocolVersion"),
+            "User-Agent": v.get("userAgent"),
+            "V8-Version": v.get("jsVersion"),
+            "WebKit-Version": v.get("revision"),
+            "webSocketDebuggerUrl": f"ws://127.0.0.1:{self.port}/devtools/browser/{self.token}",
+        })
+
+    async def json_list(self, request):
+        await self.ready.wait()
+        r = await self.internal("Target.getTargets")
+        pages = [{"id": t.get("targetId"), "type": t.get("type"), "title": t.get("title"), "url": t.get("url")}
+                 for t in r.get("targetInfos", []) if t.get("type") == "page"]
+        return web.json_response(pages)
+
+    async def state(self, request):
+        return web.json_response({
+            "paused": self.gate.paused_path.exists(),
+            "pending": self.gate.pending,
+            "clients": len(self.clients),
+        })
+
+    async def ws_browser(self, request):
+        if not secrets.compare_digest(request.match_info["token"], self.token):
+            raise web.HTTPNotFound()
+        await self.ready.wait()
+        ws = web.WebSocketResponse(max_msg_size=0)
+        await ws.prepare(request)
+        client = Client(f"c{next(self.client_seq)}", ws)
+        self.clients[client.name] = client
+        wtask = asyncio.create_task(client.writer())
+        try:
+            async for m in ws:
+                if m.type == WSMsgType.TEXT:
+                    self.accept(client, m.data)
+                elif m.type == WSMsgType.ERROR:
+                    break
+        finally:
+            self.drop_client(client)
+            await wtask
+        return ws
+
+    def make_app(self):
+        app = web.Application(middlewares=[self.guard])
+        app.router.add_get("/json/version", self.json_version)
+        app.router.add_get("/json/list", self.json_list)
+        app.router.add_get("/_browser-handler/state", self.state)
+        app.router.add_get("/devtools/browser/{token}", self.ws_browser)
+        return app
+
+    # --- Ciclo de vida ---
+
+    def write_instance(self):
+        info = {
+            "name": self.instance,
+            "port": self.port,
+            "pid": os.getpid(),
+            "browser_pid": self.proc.pid,
+            "profile_dir": self.args.profile_dir,
+            "browser_bin": self.args.browser_bin,
+            "token": self.token,
+            "started": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        self.inst_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.inst_file.with_name(f".{self.inst_file.name}.tmp{os.getpid()}")
+        tmp.write_text(json.dumps(info) + "\n")
+        os.replace(tmp, self.inst_file)
+
+    async def terminate_browser(self):
+        if self.proc is None or self.proc.returncode is not None:
+            return
+        try:
+            self.proc.terminate()
+            await asyncio.wait_for(self.proc.wait(), 5)
+        except asyncio.TimeoutError:
+            self.proc.kill()
+            await self.proc.wait()
+        except ProcessLookupError:
+            pass
+
+    def on_signal(self):
+        self.signaled = True
+        self.stop.set()
+
+    async def run(self):
+        STATE.mkdir(parents=True, exist_ok=True)
+        runner = web.AppRunner(self.make_app(), access_log=None, handle_signals=False)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", self.port, shutdown_timeout=1)
+        try:
+            await site.start()
+        except OSError as e:
+            print(f"browser-handler-proxy: puerto {self.port} ocupado ({e})", file=sys.stderr)
+            await runner.cleanup()
+            return 3
+
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, self.on_signal)
+
+        try:
+            await self.launch()
+            ready = asyncio.create_task(self.internal("Browser.getVersion", timeout=READY_TIMEOUT))
+            stopped = asyncio.create_task(self.stop.wait())
+            await asyncio.wait({ready, stopped}, return_when=asyncio.FIRST_COMPLETED)
+            if not ready.done() or ready.exception() is not None:
+                ready.cancel()
+                if not self.signaled:
+                    print("browser-handler-proxy: el navegador no respondió", file=sys.stderr)
+                    self.exit_code = 1
+            else:
+                self.write_instance()
+                self.ready.set()
+                await stopped
+            stopped.cancel()
+        finally:
+            self.inst_file.unlink(missing_ok=True)
+            for c in list(self.clients.values()):
+                self.drop_client(c)
+                await c.ws.close()
+            await self.terminate_browser()
+            await runner.cleanup()
+        return self.exit_code
+
+
+def main():
+    args = parse_args(sys.argv[1:])
+    sys.exit(asyncio.run(Proxy(args).run()))
+
+
+if __name__ == "__main__":
+    main()

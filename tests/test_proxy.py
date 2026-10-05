@@ -1,0 +1,456 @@
+import asyncio
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+import aiohttp
+import pytest
+
+from conftest import REPO, TESTS
+
+PROXY = REPO / "bin" / "browser-handler-proxy"
+SEED = REPO / "share" / "whitelist.seed"
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    # Zombi de otro padre: cuenta como muerto
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
+    return bool(out.strip()) and not out.strip().startswith("Z")
+
+
+def wait_for(cond, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+class Proxy:
+    def __init__(self, state_dir, tmp_path, env=None, whitelist_extra=None, instance="default"):
+        self.state_dir = state_dir
+        self.instance = instance
+        self.port = free_port()
+        self.approver_log = tmp_path / "approver.log"
+        if whitelist_extra is not None:
+            (state_dir / "whitelist").write_text(SEED.read_text() + "\n".join(whitelist_extra) + "\n")
+        e = dict(os.environ)
+        e.update({
+            "BROWSER_HANDLER_STATE_DIR": str(state_dir),
+            "BROWSER_HANDLER_APPROVER": str(TESTS / "fake_approver"),
+            "FAKE_APPROVER_LOG": str(self.approver_log),
+        })
+        e.update(env or {})
+        self.inst_file = state_dir / "instances" / f"{instance}.json"
+        self.proc = subprocess.Popen(
+            [sys.executable, str(PROXY), "--instance", instance, "--port", str(self.port),
+             "--browser-bin", str(TESTS / "fake_browser.py"),
+             "--profile-dir", str(tmp_path / "profile"), "--", "--extra-flag"],
+            env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+
+    def wait_ready(self):
+        ok = wait_for(lambda: self.inst_file.exists() or self.proc.poll() is not None)
+        assert ok and self.inst_file.exists(), self.proc.stderr.read().decode() if self.proc.poll() is not None else "sin fichero de instancia"
+        self.info = json.loads(self.inst_file.read_text())
+        self.token = self.info["token"]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self.ws_url = f"ws://127.0.0.1:{self.port}/devtools/browser/{self.token}"
+        return self
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.send_signal(signal.SIGTERM)
+            try:
+                self.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+        info = getattr(self, "info", None)
+        if info and pid_alive(info["browser_pid"]):
+            os.kill(info["browser_pid"], signal.SIGKILL)
+
+    def approver_calls(self):
+        p = self.approver_log
+        return p.read_text().splitlines() if p.exists() else []
+
+    def log_lines(self):
+        p = self.state_dir / "actions.jsonl"
+        if not p.exists():
+            return []
+        return [json.loads(l) for l in p.read_text().splitlines() if l.strip()]
+
+
+@pytest.fixture
+def make_proxy(state_dir, tmp_path):
+    started = []
+
+    def make(**kw):
+        p = Proxy(state_dir, tmp_path, **kw)
+        started.append(p)
+        return p.wait_ready()
+
+    yield make
+    for p in started:
+        p.stop()
+
+
+class Client:
+    def __init__(self, session, ws):
+        self.session = session
+        self.ws = ws
+        self.events = []
+        self.responses = {}
+
+    async def send(self, id, method, params=None, sessionId=None):
+        msg = {"id": id, "method": method, "params": params or {}}
+        if sessionId:
+            msg["sessionId"] = sessionId
+        await self.ws.send_str(json.dumps(msg))
+
+    async def recv_until(self, pred, timeout=10):
+        async def loop():
+            while True:
+                m = await self.ws.receive()
+                assert m.type == aiohttp.WSMsgType.TEXT, m
+                data = json.loads(m.data)
+                if "id" in data:
+                    self.responses[data["id"]] = data
+                else:
+                    self.events.append(data)
+                if pred(data):
+                    return data
+        return await asyncio.wait_for(loop(), timeout)
+
+    async def call(self, id, method, params=None, sessionId=None, timeout=10):
+        await self.send(id, method, params, sessionId)
+        return await self.recv_until(lambda d: d.get("id") == id, timeout)
+
+    async def close(self):
+        await self.ws.close()
+        await self.session.close()
+
+
+async def connect(proxy):
+    s = aiohttp.ClientSession()
+    ws = await s.ws_connect(proxy.ws_url, max_msg_size=0)
+    return Client(s, ws)
+
+
+# --- Gating ---
+
+async def test_whitelist_pasa_con_id_original(make_proxy):
+    p = make_proxy()
+    c = await connect(p)
+    try:
+        r = await c.call(42, "DOM.getDocument", {"depth": 1})
+        assert r["result"]["echo"] == "DOM.getDocument"
+        assert r["result"]["params"] == {"depth": 1}
+    finally:
+        await c.close()
+    assert p.approver_calls() == []
+    lines = p.log_lines()
+    assert [(l["method"], l["decision"], l["client"]) for l in lines] == [("DOM.getDocument", "whitelist", "c1")]
+
+
+async def test_aprobador_y_pasa_sin_tocar_whitelist(make_proxy, state_dir):
+    p = make_proxy(env={"FAKE_ANSWER": "Y"})
+    before = (state_dir / "whitelist").read_text()
+    c = await connect(p)
+    try:
+        r = await c.call(1, "Page.navigate", {"url": "https://example.com"})
+        assert r["result"]["echo"] == "Page.navigate"
+    finally:
+        await c.close()
+    assert p.approver_calls() == ["Page.navigate"]
+    assert p.log_lines()[-1]["decision"] == "Y"
+    assert (state_dir / "whitelist").read_text() == before
+
+
+async def test_aprobador_a_agrega_y_no_vuelve_a_consultar(make_proxy, state_dir):
+    p = make_proxy(env={"FAKE_ANSWER": "A"})
+    c = await connect(p)
+    try:
+        r = await c.call(1, "Page.navigate", {"url": "x"})
+        assert "result" in r
+        r = await c.call(2, "Page.navigate", {"url": "y"})
+        assert "result" in r
+    finally:
+        await c.close()
+    assert p.approver_calls() == ["Page.navigate"]
+    assert "Page.navigate" in (state_dir / "whitelist").read_text().splitlines()
+    assert [l["decision"] for l in p.log_lines()] == ["A", "whitelist"]
+
+
+async def test_aprobador_n_deniega_y_no_llega(make_proxy):
+    p = make_proxy(env={"FAKE_ANSWER": "N"}, whitelist_extra=["Test.*"])
+    c = await connect(p)
+    try:
+        r = await c.call(7, "Page.navigate", {"url": "x"}, sessionId="S-9")
+        assert r == {"id": 7, "sessionId": "S-9",
+                     "error": {"code": -32000, "message": "browser-handler: denegado por el humano"}}
+        # Lo siguiente sí pasa: el navegador nunca vio el comando denegado (no hay respuesta suelta)
+        r = await c.call(8, "DOM.getDocument")
+        assert r["result"]["echo"] == "DOM.getDocument"
+        assert 7 not in [x.get("id") for x in c.events]
+    finally:
+        await c.close()
+    assert p.log_lines()[0]["decision"] == "N"
+
+
+async def test_aprobador_colgado_timeout(make_proxy):
+    p = make_proxy(env={"FAKE_ANSWER": "hang", "BROWSER_HANDLER_APPROVE_TIMEOUT": "1"})
+    c = await connect(p)
+    try:
+        t0 = time.monotonic()
+        r = await c.call(1, "Page.navigate", {"url": "x"})
+        assert time.monotonic() - t0 < 5
+        assert r["error"]["message"] == "browser-handler: sin respuesta del humano (timeout)"
+    finally:
+        await c.close()
+    assert p.log_lines()[0]["decision"] == "timeout"
+
+
+async def test_pausa_y_resume(make_proxy, state_dir):
+    p = make_proxy()
+    (state_dir / "paused").touch()
+    c = await connect(p)
+    try:
+        r = await c.call(1, "DOM.getDocument")
+        assert r["error"]["message"] == "browser-handler: humano al control (pausa)"
+        async with aiohttp.ClientSession() as s:
+            async with s.get(p.base + "/_browser-handler/state") as resp:
+                st = await resp.json()
+        assert st == {"paused": True, "pending": [], "clients": 1}
+        (state_dir / "paused").unlink()
+        r = await c.call(2, "DOM.getDocument")
+        assert r["result"]["echo"] == "DOM.getDocument"
+    finally:
+        await c.close()
+    assert [l["decision"] for l in p.log_lines()] == ["paused", "whitelist"]
+
+
+async def test_state_muestra_pendientes(make_proxy):
+    p = make_proxy(env={"FAKE_ANSWER": "hang", "BROWSER_HANDLER_APPROVE_TIMEOUT": "30"})
+    c = await connect(p)
+    try:
+        await c.send(1, "Page.navigate", {"url": "x"})
+        async with aiohttp.ClientSession() as s:
+            for _ in range(100):
+                async with s.get(p.base + "/_browser-handler/state") as resp:
+                    st = await resp.json()
+                if st["pending"]:
+                    break
+                await asyncio.sleep(0.05)
+        assert [x["method"] for x in st["pending"]] == ["Page.navigate"]
+        assert st["paused"] is False
+    finally:
+        await c.close()
+
+
+async def test_comodin(make_proxy, state_dir):
+    (state_dir / "whitelist").write_text("Network.get*\n")
+    p = make_proxy()
+    c = await connect(p)
+    try:
+        r = await c.call(1, "Network.getResponseBody", {"requestId": "r"})
+        assert r["result"]["echo"] == "Network.getResponseBody"
+    finally:
+        await c.close()
+    assert p.approver_calls() == []
+    assert p.log_lines()[0]["decision"] == "whitelist"
+
+
+# --- Multiplexado ---
+
+async def test_dos_clientes_ids_que_colisionan(make_proxy):
+    p = make_proxy()
+    a, b = await connect(p), await connect(p)
+    try:
+        await a.send(1, "DOM.getDocument")
+        await b.send(1, "Page.getFrameTree")
+        ra = await a.recv_until(lambda d: d.get("id") == 1)
+        rb = await b.recv_until(lambda d: d.get("id") == 1)
+        assert ra["result"]["echo"] == "DOM.getDocument"
+        assert rb["result"]["echo"] == "Page.getFrameTree"
+    finally:
+        await a.close()
+        await b.close()
+    assert sorted(l["client"] for l in p.log_lines()) == ["c1", "c2"]
+
+
+async def test_eventos_por_session_id(make_proxy):
+    p = make_proxy(whitelist_extra=["Test.*"])
+    a, b = await connect(p), await connect(p)
+    try:
+        ra = await a.call(1, "Target.attachToTarget", {"targetId": "T1", "flatten": True})
+        sa = ra["result"]["sessionId"]
+        rb = await b.call(1, "Target.attachToTarget", {"targetId": "T2", "flatten": True})
+        sb = rb["result"]["sessionId"]
+        assert sa != sb
+
+        # Evento de la sesión de b: solo b
+        await a.call(2, "Test.emit", {"method": "Page.loadEventFired", "sessionId": sb, "params": {"n": 1}})
+        ev = await b.recv_until(lambda d: d.get("method") == "Page.loadEventFired")
+        assert ev["sessionId"] == sb
+        # Evento de la sesión de a: solo a
+        await b.call(2, "Test.emit", {"method": "Page.frameNavigated", "sessionId": sa})
+        ev = await a.recv_until(lambda d: d.get("method") == "Page.frameNavigated")
+        assert ev["sessionId"] == sa
+        # Sin sessionId: a todos
+        await a.call(3, "Test.emit", {"method": "Target.targetCreated", "params": {"x": 1}})
+        assert [e for e in a.events if e.get("method") == "Target.targetCreated"]
+        await b.recv_until(lambda d: d.get("method") == "Target.targetCreated")
+        # Sincroniza: todo lo anterior ya llegó
+        await a.call(4, "DOM.getDocument")
+        await b.call(4, "DOM.getDocument")
+        assert not [e for e in a.events if e.get("method") == "Page.loadEventFired"]
+        assert not [e for e in b.events if e.get("method") == "Page.frameNavigated"]
+    finally:
+        await a.close()
+        await b.close()
+
+
+async def test_respuesta_con_session_id_vuelve_al_cliente(make_proxy):
+    p = make_proxy()
+    c = await connect(p)
+    try:
+        r = await c.call(1, "Target.attachToTarget", {"targetId": "T1", "flatten": True})
+        sid = r["result"]["sessionId"]
+        r = await c.call(2, "Runtime.enable", sessionId=sid)
+        assert r["sessionId"] == sid and r["result"]["echo"] == "Runtime.enable"
+    finally:
+        await c.close()
+
+
+async def test_orden_por_cliente(make_proxy):
+    # El comando que espera aprobación no deja que el siguiente se adelante en el pipe
+    p = make_proxy(env={"FAKE_ANSWER": "Y"}, whitelist_extra=["Test.*"])
+    c = await connect(p)
+    try:
+        await c.send(1, "Page.navigate", {"url": "x"})
+        await c.send(2, "DOM.getDocument")
+        r = await c.recv_until(lambda d: d.get("id") == 2)
+        assert 1 in c.responses
+    finally:
+        await c.close()
+
+
+# --- HTTP / seguridad ---
+
+async def test_ws_token_incorrecto_404(make_proxy):
+    p = make_proxy()
+    async with aiohttp.ClientSession() as s:
+        for path in ("/devtools/browser/malo", "/devtools/browser/", "/devtools/page/x", "/json/new"):
+            with pytest.raises(aiohttp.WSServerHandshakeError) as e:
+                await s.ws_connect(f"ws://127.0.0.1:{p.port}{path}")
+            assert e.value.status == 404
+        async with s.get(p.base + "/nada") as r:
+            assert r.status == 404
+
+
+async def test_origin_ajeno_403(make_proxy):
+    p = make_proxy()
+    async with aiohttp.ClientSession() as s:
+        with pytest.raises(aiohttp.WSServerHandshakeError) as e:
+            await s.ws_connect(p.ws_url, headers={"Origin": "https://evil.com"})
+        assert e.value.status == 403
+        async with s.get(p.base + "/json/version", headers={"Origin": "https://evil.com"}) as r:
+            assert r.status == 403
+        async with s.get(p.base + "/json/version", headers={"Host": "evil.com"}) as r:
+            assert r.status == 403
+        async with s.get(p.base + "/json/version", headers={"Origin": "http://localhost:3000"}) as r:
+            assert r.status == 200
+        async with s.get(p.base + "/json/version", headers={"Host": f"localhost:{p.port}"}) as r:
+            assert r.status == 200
+
+
+async def test_json_version_y_list(make_proxy):
+    p = make_proxy()
+    async with aiohttp.ClientSession() as s:
+        async with s.get(p.base + "/json/version") as r:
+            v = await r.json()
+        async with s.get(p.base + "/json/list") as r:
+            lst = await r.json()
+    assert v["webSocketDebuggerUrl"] == p.ws_url
+    assert v["Browser"] == "FakeChrome/1.0"
+    assert v["Protocol-Version"] == "1.3"
+    assert v["User-Agent"] == "Fake"
+    assert v["V8-Version"] == "1.0"
+    assert v["WebKit-Version"] == "x"
+    assert lst == [{"id": "T1", "type": "page", "title": "Fake", "url": "about:blank"}]
+    # Comandos internos: ni gate ni log
+    assert p.log_lines() == []
+
+
+# --- Ciclo de vida ---
+
+async def test_fichero_de_instancia(make_proxy, tmp_path, state_dir):
+    p = make_proxy()
+    info = p.info
+    assert set(info) == {"name", "port", "pid", "browser_pid", "profile_dir", "browser_bin", "token", "started"}
+    assert info["name"] == "default" and info["port"] == p.port and info["pid"] == p.proc.pid
+    assert info["profile_dir"] == str(tmp_path / "profile")
+    assert info["browser_bin"] == str(TESTS / "fake_browser.py")
+    assert pid_alive(info["browser_pid"])
+    assert (state_dir / "default.browser.log").exists()
+    p.stop()
+    assert p.proc.returncode == 0
+    assert not p.inst_file.exists()
+    assert not list((state_dir / "instances").glob("*.tmp*"))
+
+
+async def test_navegador_muere_proxy_sale(make_proxy):
+    p = make_proxy(whitelist_extra=["Test.*"])
+    c = await connect(p)
+    try:
+        await c.send(1, "Test.exit")
+        assert await asyncio.to_thread(wait_for, lambda: p.proc.poll() is not None)
+        assert p.proc.returncode == 0
+        assert not p.inst_file.exists()
+        m = await asyncio.wait_for(c.ws.receive(), 5)
+        assert m.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED, aiohttp.WSMsgType.CLOSING)
+    finally:
+        await c.close()
+
+
+async def test_sigterm_cierra_navegador(make_proxy):
+    p = make_proxy()
+    c = await connect(p)
+    bpid = p.info["browser_pid"]
+    p.proc.send_signal(signal.SIGTERM)
+    assert await asyncio.to_thread(p.proc.wait, 10) == 0
+    assert wait_for(lambda: not pid_alive(bpid))
+    assert not p.inst_file.exists()
+    await c.close()
+
+
+def test_puerto_ocupado_sale_3(state_dir, tmp_path):
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        env = dict(os.environ, BROWSER_HANDLER_STATE_DIR=str(state_dir))
+        proc = subprocess.run(
+            [sys.executable, str(PROXY), "--instance", "default", "--port", str(port),
+             "--browser-bin", str(TESTS / "fake_browser.py"), "--profile-dir", str(tmp_path / "p")],
+            env=env, capture_output=True, timeout=15,
+        )
+    assert proc.returncode == 3
+    assert not (state_dir / "default.browser.log").exists()
+    assert not (state_dir / "instances" / "default.json").exists()
