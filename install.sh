@@ -1,8 +1,9 @@
 #!/bin/bash
 # Instala browser-handler (CLI en ~/.local/bin) y su icono de barra de menús (LaunchAgent al iniciar sesión).
 #   ./install.sh               instala o reinstala (migra una instalación previa de chrome-dev o browser-dev)
-#   ./install.sh --uninstall   quita el enlace, el LaunchAgent y los hooks/permiso de ~/.claude/settings.json
+#   ./install.sh --uninstall   quita el enlace, el LaunchAgent y los hooks/permisos de ~/.claude/settings.json
 #                              (no borra perfiles ni el venv)
+#   ./install.sh --settings-only [add|remove]   solo hooks/permisos de Claude Code (tests)
 # Ejecutable desde cualquier carpeta: resuelve su propia ruta.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
@@ -10,9 +11,9 @@ LABEL="io.github.mvisca.browser-handler-menubar"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LINK="$HOME/.local/bin/browser-handler"
 DOMAIN="gui/$(id -u)"
-SETTINGS="$HOME/.claude/settings.json"
+SETTINGS="${BROWSER_HANDLER_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 
-# Hooks SessionStart/SessionEnd y permiso Bash(browser-handler *) en ~/.claude/settings.json; idempotente.
+# Hooks SessionStart/SessionEnd y permisos allow/ask de browser-handler en ~/.claude/settings.json; idempotente.
 # add | remove. Conserva el resto del fichero y su formato (indent 2).
 claude_settings() {
   [ -f "$SETTINGS" ] || { [ "$1" = add ] && echo '{}' >"$SETTINGS" || return 0; }
@@ -32,19 +33,35 @@ for event, arg in (("SessionStart", "session-start"), ("SessionEnd", "session-en
         hooks[event] = groups
     else:
         hooks.pop(event, None)
-allow = d.setdefault("permissions", {}).setdefault("allow", [])
-rule = "Bash(browser-handler *)"
-if "Bash(browser-dev *)" in allow:
-    allow.remove("Bash(browser-dev *)")
-if mode == "add" and rule not in allow:
-    allow.append(rule)
-if mode == "remove" and rule in allow:
-    allow.remove(rule)
-if not allow:
-    d["permissions"].pop("allow")
+# Consultas y arranque sin prompt; lo que relaja la protección o escribe config, con prompt.
+rules = {
+    "allow": ["start", "stop", "status", "list", "sessions", "log", "actions", "pause"],
+    "ask": ["resume", "whitelist", "clean", "mcp"],
+}
+perms = d.setdefault("permissions", {})
+for kind, subs in rules.items():
+    lst = perms.setdefault(kind, [])
+    new = [f"Bash(browser-handler {s}*)" for s in subs]
+    old = ["Bash(browser-dev *)", "Bash(browser-handler *)"]  # reglas anteriores
+    lst[:] = [r for r in lst if r not in new + old]
+    if mode == "add":
+        lst.extend(new)
+    if not lst:
+        perms.pop(kind)
+if not perms:
+    d.pop("permissions")
+if not hooks:
+    d.pop("hooks")
 open(path, "w").write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
 PY
 }
+
+if [ "${1:-}" = --settings-only ]; then
+  case "${2:-add}" in add|remove) ;; *) echo "uso: $0 --settings-only [add|remove]" >&2; exit 2 ;; esac
+  mkdir -p "$(dirname "$SETTINGS")"
+  claude_settings "${2:-add}"
+  exit 0
+fi
 
 if [ "${1:-}" = --uninstall ]; then
   claude_settings remove
@@ -100,13 +117,14 @@ if [ -e "$OLD_SHARE" ] || [ -e "$OLD_STATE" ] || [ -f "$HOME/Library/LaunchAgent
 fi
 
 chmod +x "$REPO/bin/browser-handler"
+for f in browser-handler-proxy browser-handler-approve; do
+  [ -f "$REPO/bin/$f" ] && chmod +x "$REPO/bin/$f"
+done
 mkdir -p "$HOME/.local/bin" "$HOME/.local/state/browser-handler" "$(dirname "$PLIST")"
 ln -sfn "$REPO/bin/browser-handler" "$LINK"
 
-if ! "$REPO/.venv/bin/python" -c 'import AppKit' 2>/dev/null; then
-  uv venv -q "$REPO/.venv"
-  uv pip install -q --python "$REPO/.venv/bin/python" pyobjc-framework-Cocoa
-fi
+[ -x "$REPO/.venv/bin/python" ] || uv venv -q "$REPO/.venv"
+uv pip install -q --python "$REPO/.venv/bin/python" -r "$REPO/requirements.txt"
 
 # KeepAlive solo si muere con error: "Salir del icono" lo deja cerrado hasta el próximo login.
 cat >"$PLIST" <<EOF
