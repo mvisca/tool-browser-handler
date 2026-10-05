@@ -10,17 +10,77 @@ trap 'echo N; exit 0' ERR
 
 [ $# -ge 2 ] || { echo N; exit 0; }
 
+# Texto legible del diálogo: qué hace el comando, riesgo y parámetros (el resumen llega como JSON truncado).
+describe() {
+  /usr/bin/python3 - "$@" <<'PY2' 2>/dev/null || printf 'El modelo quiere usar el navegador «%s».\n\nComando: %s\n\n%s' "$1" "$2" "${3:-}"
+import json, sys
+inst, method, raw = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else "")
+dom, _, name = method.partition(".")
+DOMS = {"Audits": "auditorías (avisos de accesibilidad, cookies, contenido mixto)", "Page": "la página",
+        "Network": "la red", "Runtime": "JavaScript", "DOM": "el documento", "CSS": "los estilos",
+        "Log": "la consola", "Performance": "el rendimiento", "Emulation": "la emulación",
+        "Storage": "el almacenamiento", "Input": "teclado y ratón", "Target": "las pestañas",
+        "Fetch": "la interceptación de red", "Security": "la seguridad", "Tracing": "las trazas",
+        "Accessibility": "la accesibilidad", "Debugger": "el depurador", "Overlay": "el resaltado de elementos"}
+d = DOMS.get(dom, dom)
+try:
+    p = json.loads(raw) if raw else {}
+except ValueError:
+    p = None
+g = (p or {}).get
+if name == "enable":
+    what, risk = f"Empezar a observar {d}. Solo lectura: no cambia la página.", "bajo"
+elif name == "disable":
+    what, risk = f"Dejar de observar {d}.", "bajo"
+elif method == "Page.navigate":
+    what, risk = f"Abrir la dirección {g('url', '?')}", "medio"
+elif method == "Page.reload":
+    what, risk = "Recargar la página.", "medio"
+elif method in ("Runtime.evaluate", "Runtime.callFunctionOn"):
+    what, risk = "Ejecutar código JavaScript dentro de la página. Puede leer o cambiar cualquier cosa de la página.", "alto"
+elif method == "Input.dispatchMouseEvent":
+    what, risk = f"Usar el ratón ({g('type', '?')}) en la posición {g('x', '?')}, {g('y', '?')}.", "medio"
+elif method in ("Input.dispatchKeyEvent", "Input.insertText"):
+    what, risk = f"Escribir con el teclado: «{g('text') or g('key') or '?'}»", "medio"
+elif method == "Page.captureScreenshot":
+    what, risk = "Hacer una captura de pantalla de la página.", "bajo"
+elif method == "Target.createTarget":
+    what, risk = f"Abrir una pestaña nueva en {g('url', 'blanco')}", "bajo"
+elif method == "Target.closeTarget":
+    what, risk = "Cerrar una pestaña.", "medio"
+elif dom == "Emulation":
+    what, risk = "Cambiar la emulación (dispositivo, pantalla, red o ubicación).", "bajo"
+elif dom == "Storage" or method.startswith("Network.clear") or method.startswith("Network.delete"):
+    what, risk = "Leer o borrar datos guardados del sitio (cookies, caché, almacenamiento).", "alto"
+elif method.startswith("Network.set"):
+    what, risk = "Cambiar el comportamiento de la red (cabeceras, cookies, caché o bloqueos).", "medio"
+else:
+    what, risk = f"Acción sobre {d} sin descripción conocida.", "desconocido"
+if p is None:
+    det = raw
+elif not p:
+    det = "sin parámetros"
+else:
+    lines = []
+    for k, v in list(p.items())[:6]:
+        v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+        lines.append(f"{k}: {v[:80]}{'…' if len(v) > 80 else ''}")
+    det = "\n".join(lines) + ("\n…" if len(p) > 6 else "")
+print(f"El modelo quiere usar el navegador «{inst}».\n\n{what}\nRiesgo: {risk}\n\nComando técnico: {method}\nDetalles: {det}", end="")
+PY2
+}
+
 # Escapa barras invertidas y comillas para un literal de AppleScript.
 esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 
-inst="$(esc "$1")"; method="$(esc "$2")"; summary="$(esc "${3:-}")"
+text="$(esc "$(describe "$1" "$2" "${3:-}")")"
 
 timeout="${BROWSER_HANDLER_APPROVE_TIMEOUT:-120}"
 case "$timeout" in ''|*[!0-9]*) timeout=120 ;; esac
 give_up=$((10#$timeout - 5))
 [ "$give_up" -ge 5 ] || give_up=5
 
-script="set r to display dialog \"$inst quiere ejecutar\\n\\n$method\\n\\n$summary\" with title \"browser-handler\" buttons {\"N — denegar\", \"Y — esta vez\", \"A — siempre\"} default button 1 with icon caution giving up after $give_up
+script="set r to display dialog \"$text\" with title \"browser-handler\" buttons {\"N — denegar\", \"Y — esta vez\", \"A — siempre\"} default button 1 with icon caution giving up after $give_up
 if gave up of r then return \"N\"
 return text 1 of (button returned of r)"
 
