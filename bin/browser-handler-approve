@@ -12,68 +12,75 @@ trap 'echo N; exit 0' ERR
 
 # Texto legible del diálogo: qué hace el comando, riesgo y parámetros (el resumen llega como JSON truncado).
 describe() {
-  /usr/bin/python3 - "$@" <<'PY2' 2>/dev/null || printf 'El modelo quiere usar el navegador «%s».\n\nComando: %s\n\n%s' "$1" "$2" "${3:-}"
+  /usr/bin/python3 - "$@" <<'PY2' 2>/dev/null || printf '%s\n\n%s\n%s' "$1" "$2" "${3:-}"
 import json, sys
 inst, method, raw = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else "")
 dom, _, name = method.partition(".")
-DOMS = {"Audits": "auditorías (avisos de accesibilidad, cookies, contenido mixto)", "Page": "la página",
-        "Network": "la red", "Runtime": "JavaScript", "DOM": "el documento", "CSS": "los estilos",
-        "Log": "la consola", "Performance": "el rendimiento", "Emulation": "la emulación",
-        "Storage": "el almacenamiento", "Input": "teclado y ratón", "Target": "las pestañas",
-        "Fetch": "la interceptación de red", "Security": "la seguridad", "Tracing": "las trazas",
-        "Accessibility": "la accesibilidad", "Debugger": "el depurador", "Overlay": "el resaltado de elementos"}
-d = DOMS.get(dom, dom)
 try:
     p = json.loads(raw) if raw else {}
 except ValueError:
     p = None
 g = (p or {}).get
-if name == "enable":
-    what, risk = f"Empezar a observar {d}. Solo lectura: no cambia la página.", "bajo"
-elif name == "disable":
-    what, risk = f"Dejar de observar {d}.", "bajo"
-elif method == "Page.navigate":
-    what, risk = f"Abrir la dirección {g('url', '?')}", "medio"
-elif method == "Page.reload":
-    what, risk = "Recargar la página.", "medio"
-elif method in ("Runtime.evaluate", "Runtime.callFunctionOn"):
-    what, risk = "Ejecutar código JavaScript dentro de la página. Puede leer o cambiar cualquier cosa de la página.", "alto"
-elif method == "Input.dispatchMouseEvent":
-    what, risk = f"Usar el ratón ({g('type', '?')}) en la posición {g('x', '?')}, {g('y', '?')}.", "medio"
-elif method in ("Input.dispatchKeyEvent", "Input.insertText"):
-    what, risk = f"Escribir con el teclado: «{g('text') or g('key') or '?'}»", "medio"
-elif method == "Page.captureScreenshot":
-    what, risk = "Hacer una captura de pantalla de la página.", "bajo"
-elif method == "Target.createTarget":
-    what, risk = f"Abrir una pestaña nueva en {g('url', 'blanco')}", "bajo"
-elif method == "Target.closeTarget":
-    what, risk = "Cerrar una pestaña.", "medio"
+B, M, A = "bajo", "medio", "ALTO"
+# Método → (qué hace, riesgo). Frases cortas, en lenguaje llano.
+KNOWN = {
+    "Page.navigate": (f"Abrir {g('url', 'una dirección')}", M),
+    "Page.reload": ("Recargar la página", M),
+    "Page.createIsolatedWorld": ("Preparar un espacio aislado para ejecutar código", M),
+    "Page.addScriptToEvaluateOnNewDocument": ("Inyectar código en cada página que se abra", A),
+    "Page.captureScreenshot": ("Capturar la pantalla", B),
+    "Page.getResourceTree": ("Leer la lista de recursos de la página", B),
+    "Runtime.evaluate": ("Ejecutar código en la página", A),
+    "Runtime.callFunctionOn": ("Ejecutar código en la página", A),
+    "Runtime.addBinding": ("Permitir que la página avise al modelo", B),
+    "Runtime.getIsolateId": ("Leer un identificador interno", B),
+    "Input.dispatchMouseEvent": (f"Usar el ratón ({g('type', '?')})", M),
+    "Input.dispatchKeyEvent": (f"Pulsar una tecla ({g('key') or g('text') or '?'})", M),
+    "Input.insertText": (f"Escribir «{g('text', '')}»", M),
+    "Target.createTarget": ("Abrir una pestaña nueva", B),
+    "Target.closeTarget": ("Cerrar una pestaña", M),
+    "Target.getDevToolsTarget": ("Leer información de las pestañas", B),
+    "Storage.getStorageKey": ("Leer el identificador de almacenamiento del sitio", B),
+    "Network.setAttachDebugStack": ("Guardar de dónde sale cada petición", B),
+    "Log.startViolationsReport": ("Avisar de malas prácticas en la consola", B),
+    "Autofill.setAddresses": ("Cargar direcciones de prueba para autocompletar", B),
+    "DOM.resolveNode": ("Localizar un elemento de la página", B),
+    "Accessibility.queryAXTree": ("Buscar elementos por accesibilidad", B),
+}
+if method in KNOWN:
+    what, risk = KNOWN[method]
+elif name in ("enable", "disable"):
+    what, risk = (f"{'Activar' if name == 'enable' else 'Desactivar'} la observación de {dom}", B)
+elif dom == "Debugger" and name.startswith("set"):
+    what, risk = ("Ajustar el depurador", B)
+elif name.startswith(("get", "query", "describe", "resolve")):
+    what, risk = ("Leer información", B)
 elif dom == "Emulation":
-    what, risk = "Cambiar la emulación (dispositivo, pantalla, red o ubicación).", "bajo"
-elif dom == "Storage" or method.startswith("Network.clear") or method.startswith("Network.delete"):
-    what, risk = "Leer o borrar datos guardados del sitio (cookies, caché, almacenamiento).", "alto"
+    what, risk = ("Simular otro dispositivo, red o ubicación", B)
+elif dom == "Storage" or method.startswith(("Network.clear", "Network.delete")):
+    what, risk = ("Leer o borrar datos guardados del sitio", A)
 elif method.startswith("Network.set"):
-    what, risk = "Cambiar el comportamiento de la red (cabeceras, cookies, caché o bloqueos).", "medio"
+    what, risk = ("Cambiar cómo funciona la red", M)
 else:
-    what, risk = f"Acción sobre {d} sin descripción conocida.", "desconocido"
+    what, risk = (f"Acción no catalogada de {dom}", "?")
+out = [what, f"Riesgo {risk} · {inst}"]
+# Solo se muestran los parámetros que aportan (código, texto, coordenadas…), nunca "{}".
 if p is None:
-    det = raw
-elif not p:
-    det = "sin parámetros"
-else:
-    lines = []
-    for k, v in list(p.items())[:6]:
+    out.append(raw[:120])
+elif p and method not in ("Page.navigate",):
+    for k, v in list(p.items())[:3]:
         v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-        lines.append(f"{k}: {v[:80]}{'…' if len(v) > 80 else ''}")
-    det = "\n".join(lines) + ("\n…" if len(p) > 6 else "")
-print(f"El modelo quiere usar el navegador «{inst}».\n\n{what}\nRiesgo: {risk}\n\nComando técnico: {method}\nDetalles: {det}", end="")
+        out.append(f"{k}: {v[:60]}{'…' if len(v) > 60 else ''}")
+out.append(method)
+print(f"{out[0]}\n{out[1]}\n\n" + "\n".join(out[2:]), end="")
 PY2
 }
 
 # Escapa barras invertidas y comillas para un literal de AppleScript.
 esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 
-text="$(esc "$(describe "$1" "$2" "${3:-}")")"
+plain="$(describe "$1" "$2" "${3:-}")"
+text="$(esc "$plain")"
 
 timeout="${BROWSER_HANDLER_APPROVE_TIMEOUT:-120}"
 case "$timeout" in ''|*[!0-9]*) timeout=120 ;; esac
@@ -89,7 +96,10 @@ if [ "${BROWSER_HANDLER_APPROVE_DRYRUN:-}" = 1 ]; then
   ans="${BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER:-N}"
 else
   afplay /System/Library/Sounds/Glass.aiff >/dev/null 2>&1 &
-  ans="$(osascript -e "$script" 2>/dev/null)" || ans=N
+  # Diálogo nativo con teclas n/y/a (PyObjC del repo); si falla, el de AppleScript.
+  repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+  ans="$("$repo/.venv/bin/python" "$repo/bin/browser-handler-dialog" "${plain%%$'\n'*}" "${plain#*$'\n'}" "$give_up" 2>/dev/null)" || ans=""
+  case "$ans" in N|Y|A) ;; *) ans="$(osascript -e "$script" 2>/dev/null)" || ans=N ;; esac
 fi
 
 case "$ans" in N|Y|A) ;; *) ans=N ;; esac

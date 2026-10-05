@@ -43,16 +43,17 @@ def test_escapes_quotes_and_backslashes():
 
 def test_readable_text_and_risk():
     s = run("chrome", "Page.navigate", '{"url":"https://example.com"}').stderr
-    assert "Abrir la dirección https://example.com" in s
-    assert "Riesgo: medio" in s
-    assert "Comando técnico: Page.navigate" in s
-    assert "Riesgo: alto" in run("chrome", "Runtime.evaluate", '{"expression":"1"}').stderr
+    assert "Abrir https://example.com" in s
+    assert "Riesgo medio · chrome" in s
+    assert "Page.navigate" in s
+    assert "Riesgo ALTO" in run("chrome", "Runtime.evaluate", '{"expression":"1"}').stderr
 
 
 def test_empty_params_and_truncated_json():
-    assert "Detalles: sin parámetros" in run("chrome", "Audits.enable", "{}").stderr
+    s = run("chrome", "Audits.enable", "{}").stderr
+    assert "{}" not in s.split(" with title")[0]
     s = run("chrome", "Page.navigate", '{"url":"https://exa').stderr
-    assert 'Detalles: {\\"url\\":\\"https://exa' in s
+    assert '{\\"url\\":\\"https://exa' in s
 
 
 def test_buttons_default_n_and_title():
@@ -62,7 +63,7 @@ def test_buttons_default_n_and_title():
     assert "default button 1" in s
     assert 'with title "browser-handler"' in s
     assert "with icon caution" in s
-    assert "navegador «chrome.admin»" in s
+    assert "· chrome.admin" in s
 
 
 def test_no_args_prints_n():
