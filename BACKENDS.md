@@ -1,6 +1,6 @@
 # Backends de navegador: CDP y Claude in Chrome
 
-| | browser-dev (CDP + chrome-devtools-mcp) | Claude in Chrome |
+| | browser-handler (CDP + chrome-devtools-mcp) | Claude in Chrome |
 |---|---|---|
 | Navegador | Chrome, Brave o Chromium con perfil de desarrollo | Tu Chrome con tu perfil |
 | Lectura de página | `take_snapshot` (árbol de accesibilidad con `uid`) | `read_page`, `find`, `get_page_text` |
@@ -10,7 +10,7 @@
 
 ## Cuándo usar cada uno
 
-**browser-dev** — "¿por qué va lento o falla?"
+**browser-handler** — "¿por qué va lento o falla?"
 - Trazas de rendimiento (LCP, CLS, long tasks).
 - Throttling de CPU y red, geolocalización, modo oscuro, emulación de dispositivo.
 - Cuerpos de request y response.

@@ -7,7 +7,7 @@ deja pasar si está en la whitelist o si el humano lo aprueba desde un diálogo
 del sistema operativo, y permite pausar al modelo.
 
 ```
-chrome-devtools-mcp ──ws──▶ browser-dev-proxy 127.0.0.1:9222 ══pipe══▶ navegador (hijo)
+chrome-devtools-mcp ──ws──▶ browser-handler-proxy 127.0.0.1:9222 ══pipe══▶ navegador (hijo)
                               ├─ log de cada comando
                               ├─ whitelist → pasa
                               ├─ resto → diálogo del SO: N / Y / A
@@ -28,25 +28,25 @@ chrome-devtools-mcp ──ws──▶ browser-dev-proxy 127.0.0.1:9222 ══pip
   - **Y** — aprueba esta vez.
   - **A** — aprueba siempre: agrega el método a la whitelist.
   - Sin respuesta en 120 s: deniega.
-- **Whitelist:** `~/.local/state/browser-dev/whitelist`, un método CDP por
+- **Whitelist:** `~/.local/state/browser-handler/whitelist`, un método CDP por
   línea (`Dominio.metodo`, con comodín final `Dominio.prefijo*`). Se siembra
   con comandos de mantenimiento y lectura; las acciones (navegar, input,
   evaluar JS, escribir storage, screenshots) piden aprobación.
-- **Log:** `~/.local/state/browser-dev/actions.jsonl`, una línea por comando
+- **Log:** `~/.local/state/browser-handler/actions.jsonl`, una línea por comando
   (incluidos los de la whitelist) con la decisión.
-- **Pausa:** `browser-dev pause` / `resume` o el interruptor del icono; en
+- **Pausa:** `browser-handler pause` / `resume` o el interruptor del icono; en
   pausa todo comando recibe "humano al control".
-- **Varios perfiles:** `browser-dev start [navegador] --profile NOMBRE`, un
+- **Varios perfiles:** `browser-handler start [navegador] --profile NOMBRE`, un
   proxy por instancia en los puertos 9222–9231 y un servidor MCP por puerto.
 
 ## Comandos
 
 ```bash
-browser-dev start chrome --profile admin   # segunda instancia, p. ej. en 9223
-browser-dev stop chrome.admin | --all
-browser-dev pause | resume
-browser-dev whitelist [list | add <metodo> | rm <metodo>]
-browser-dev actions [n]
+browser-handler start chrome --profile admin   # segunda instancia, p. ej. en 9223
+browser-handler stop chrome.admin | --all
+browser-handler pause | resume
+browser-handler whitelist [list | add <metodo> | rm <metodo>]
+browser-handler actions [n]
 ```
 
 ## Permisos de Claude Code

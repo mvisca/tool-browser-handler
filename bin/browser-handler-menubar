@@ -1,11 +1,11 @@
-"""Icono de browser-dev en la barra de menús de macOS (PyObjC). Lo arranca el LaunchAgent de install.sh.
+"""Icono de browser-handler en la barra de menús de macOS (PyObjC). Lo arranca el LaunchAgent de install.sh.
 
 Barra:  icono atenuado = ningún puerto de depuración abierto · icono + "brave :9222" = el propio activo (navegador y puerto)
         triángulo + "EXPUESTO" = algún navegador escucha fuera de loopback (propio o ajeno)
 Menú:   estado del propio (pid, dirección, versión, pestañas), otros navegadores con puerto abierto,
         sesiones de Claude Code vivas, perfiles guardados (tamaño), Iniciar (submenú con los navegadores
         instalados) / Detener, Limpiar perfiles (submenú de confirmación), ver log, salir.
-Fuente única de verdad: `browser-dev status --json`, consultado cada POLL segundos.
+Fuente única de verdad: `browser-handler status --json`, consultado cada POLL segundos.
 """
 import json
 import subprocess
@@ -19,10 +19,10 @@ try:
                         NSMenuItem, NSStatusBar, NSVariableStatusItemLength, NSWorkspace)
     from Foundation import NSObject, NSRunLoop, NSRunLoopCommonModes, NSTimer, NSURL
 except ImportError:
-    sys.exit("browser-dev-menubar: falta PyObjC; ejecuta install.sh")
+    sys.exit("browser-handler-menubar: falta PyObjC; ejecuta install.sh")
 
-CLI = str(Path(__file__).resolve().parent / "browser-dev")
-LOG = Path.home() / ".local/state/browser-dev/browser.log"
+CLI = str(Path(__file__).resolve().parent / "browser-handler")
+LOG = Path.home() / ".local/state/browser-handler/browser.log"
 POLL = 2.0
 
 
@@ -108,9 +108,9 @@ class Bar(NSObject):
         s, m, btn = self.state, self.menu, self.item.button()
         m.removeAllItems()
         if s is None:
-            btn.setImage_(symbol("questionmark.circle", "browser-dev sin estado"))
+            btn.setImage_(symbol("questionmark.circle", "browser-handler sin estado"))
             btn.setTitle_("")
-            self.add("browser-dev: no se pudo leer el estado")
+            self.add("browser-handler: no se pudo leer el estado")
             m.addItem_(NSMenuItem.separatorItem())
             self.add("Salir", "quit:")
             return
@@ -136,7 +136,7 @@ class Bar(NSObject):
             self.add(f"{own['name']} activo · pid {own['pid']}")
             self.add(f"   {', '.join(own['addrs'])} · {own['browser'] or '?'} · {own['tabs']} pestañas")
         else:
-            self.add(f"browser-dev parado (puerto {s['port']})")
+            self.add(f"browser-handler parado (puerto {s['port']})")
         if others:
             m.addItem_(NSMenuItem.separatorItem())
             self.add("Otros con puerto de depuración")

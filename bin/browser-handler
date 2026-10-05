@@ -1,26 +1,26 @@
 #!/bin/bash
 # Navegador de desarrollo con CDP (Chrome, Brave o Chromium), perfil aparte por navegador, solo 127.0.0.1. Uso:
-#   browser-dev start [navegador]   lanza (si ya corre uno, muestra el estado)
-#   browser-dev stop                cierra por PID (no toca los navegadores normales)
-#   browser-dev status [--json]     estado propio + cualquier otro navegador con puerto de depuración abierto
-#   browser-dev use [navegador]     muestra o fija el navegador por defecto
-#   browser-dev list                navegadores soportados y cuáles están instalados
-#   browser-dev log [n]             últimas líneas del log del navegador
-#   browser-dev clean [navegador]   borra el perfil de ese navegador, o todos (cierra antes el que lo use)
-#   browser-dev sessions            sesiones de Claude Code registradas (las vivas)
-#   browser-dev mcp [on|off] [dir]  registra/quita el MCP browser-dev en el proyecto dir (por defecto: cwd),
+#   browser-handler start [navegador]   lanza (si ya corre uno, muestra el estado)
+#   browser-handler stop                cierra por PID (no toca los navegadores normales)
+#   browser-handler status [--json]     estado propio + cualquier otro navegador con puerto de depuración abierto
+#   browser-handler use [navegador]     muestra o fija el navegador por defecto
+#   browser-handler list                navegadores soportados y cuáles están instalados
+#   browser-handler log [n]             últimas líneas del log del navegador
+#   browser-handler clean [navegador]   borra el perfil de ese navegador, o todos (cierra antes el que lo use)
+#   browser-handler sessions            sesiones de Claude Code registradas (las vivas)
+#   browser-handler mcp [on|off] [dir]  registra/quita el MCP browser-handler en el proyecto dir (por defecto: cwd),
 #                                   scope local de Claude Code (~/.claude.json): no crea ficheros en el proyecto
-#   browser-dev -h | --help         esta ayuda
+#   browser-handler -h | --help         esta ayuda
 # Hooks de Claude Code (leen el JSON del hook por stdin):
-#   browser-dev session-start       registra la sesión
-#   browser-dev session-end         la quita; si era la última (y no fue /clear): stop + clean, en segundo plano
+#   browser-handler session-start       registra la sesión
+#   browser-handler session-end         la quita; si era la última (y no fue /clear): stop + clean, en segundo plano
 # Navegadores: chrome · brave · chromium. Por defecto: el de `use`, si no el primero instalado en ese orden.
 # Salida de status: 0 activo · 3 parado · 2 hay un puerto expuesto fuera de loopback (propio o ajeno).
-# Variables: BROWSER_DEV_PORT (9222), BROWSER_DEV (navegador), BROWSER_DEV_BIN (binario explícito).
+# Variables: BROWSER_HANDLER_PORT (9222), BROWSER_HANDLER (navegador), BROWSER_HANDLER_BIN (binario explícito).
 set -euo pipefail
-PORT="${BROWSER_DEV_PORT:-9222}"
-DATA="$HOME/.local/share/browser-dev"
-STATE_DIR="$HOME/.local/state/browser-dev"
+PORT="${BROWSER_HANDLER_PORT:-9222}"
+DATA="$HOME/.local/share/browser-handler"
+STATE_DIR="$HOME/.local/state/browser-handler"
 PIDFILE="$STATE_DIR/pid"          # "<pid> <navegador>"
 DEFAULT_FILE="$STATE_DIR/browser"
 LOG="$STATE_DIR/browser.log"
@@ -30,8 +30,8 @@ CDP="http://127.0.0.1:$PORT"
 BROWSERS="chrome brave chromium"
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 
-say() { echo "browser-dev: $*"; }
-die() { echo "browser-dev: $*" >&2; exit 1; }
+say() { echo "browser-handler: $*"; }
+die() { echo "browser-handler: $*" >&2; exit 1; }
 
 # Binario de un navegador: app de macOS en /Applications o ~/Applications, si no un comando en PATH (Linux).
 bin_of() {
@@ -49,7 +49,7 @@ bin_of() {
 
 default_browser() {
   local b
-  b="${BROWSER_DEV:-$(cat "$DEFAULT_FILE" 2>/dev/null || true)}"
+  b="${BROWSER_HANDLER:-$(cat "$DEFAULT_FILE" 2>/dev/null || true)}"
   [ -n "$b" ] && { echo "$b"; return 0; }
   for b in $BROWSERS; do bin_of "$b" >/dev/null && { echo "$b"; return 0; }; done
   return 1
@@ -165,7 +165,7 @@ start() {
   if own >/dev/null; then status; return 0; fi
   b="${1:-$(default_browser)}" || die "no hay ningún navegador soportado instalado ($BROWSERS)"
   case " $BROWSERS " in *" $b "*) ;; *) die "navegador desconocido: $b (opciones: $BROWSERS)" ;; esac
-  bin="${BROWSER_DEV_BIN:-$(bin_of "$b" || true)}"
+  bin="${BROWSER_HANDLER_BIN:-$(bin_of "$b" || true)}"
   [ -n "$bin" ] && [ -x "$bin" ] || die "$b no está instalado"
   if lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
     die "el puerto $PORT ya está ocupado: $(lsof -nP -iTCP:"$PORT" -sTCP:LISTEN | tail -n +2 | awk '{print $1" pid "$2" "$9}')"
@@ -186,10 +186,10 @@ start() {
   echo "$pid $b" >"$PIDFILE"
   for i in $(seq 1 40); do
     curl -sf --max-time 1 "$CDP/json/version" >/dev/null && break
-    kill -0 "$pid" 2>/dev/null || die "$b terminó al arrancar; ver: browser-dev log"
+    kill -0 "$pid" 2>/dev/null || die "$b terminó al arrancar; ver: browser-handler log"
     sleep 0.5
   done
-  curl -sf --max-time 1 "$CDP/json/version" >/dev/null || { stop >/dev/null; die "CDP no respondió en 20 s; ver: browser-dev log"; }
+  curl -sf --max-time 1 "$CDP/json/version" >/dev/null || { stop >/dev/null; die "CDP no respondió en 20 s; ver: browser-handler log"; }
   for a in $(listen_addrs "$pid"); do
     is_loopback "$a" || { stop >/dev/null; die "escuchaba en $a (fuera de loopback); cerrado"; }
   done
@@ -311,7 +311,7 @@ list() {
   done
 }
 
-# MCP chrome-devtools contra $PORT, con la definición de mcp/browser-dev.mcp.json del repo.
+# MCP chrome-devtools contra $PORT, con la definición de mcp/browser-handler.mcp.json del repo.
 mcp() {
   local action="${1:-}" dir="${2:-$PWD}" json
   command -v claude >/dev/null || die "falta el CLI claude"
@@ -320,16 +320,16 @@ mcp() {
   case "$action" in
     on)
       command -v npx >/dev/null || say "aviso: falta npx (Node); el servidor no arrancará"
-      json=$(/usr/bin/python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["mcpServers"]["browser-dev"]))' \
-        "$REPO/mcp/browser-dev.mcp.json")
-      claude mcp remove -s local browser-dev >/dev/null 2>&1 || true
-      claude mcp add-json -s local browser-dev "$json" >/dev/null
-      say "MCP activado en $dir (reabrir Claude Code ahí; tools mcp__browser-dev__*)" ;;
+      json=$(/usr/bin/python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["mcpServers"]["browser-handler"]))' \
+        "$REPO/mcp/browser-handler.mcp.json")
+      claude mcp remove -s local browser-handler >/dev/null 2>&1 || true
+      claude mcp add-json -s local browser-handler "$json" >/dev/null
+      say "MCP activado en $dir (reabrir Claude Code ahí; tools mcp__browser-handler__*)" ;;
     off)
-      claude mcp remove -s local browser-dev >/dev/null 2>&1 && say "MCP quitado de $dir" || say "MCP no estaba en $dir" ;;
+      claude mcp remove -s local browser-handler >/dev/null 2>&1 && say "MCP quitado de $dir" || say "MCP no estaba en $dir" ;;
     "")
-      claude mcp get browser-dev 2>/dev/null || say "MCP no configurado en $dir" ;;
-    *) die "uso: browser-dev mcp [on|off] [dir]" ;;
+      claude mcp get browser-handler 2>/dev/null || say "MCP no configurado en $dir" ;;
+    *) die "uso: browser-handler mcp [on|off] [dir]" ;;
   esac
 }
 
@@ -347,5 +347,5 @@ case "${1:-status}" in
   session-end)   session_end ;;
   _reap)  reap "${2:-}" ;;
   -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//' ;;
-  *) die "comando desconocido: $1 (ver browser-dev --help)" ;;
+  *) die "comando desconocido: $1 (ver browser-handler --help)" ;;
 esac
