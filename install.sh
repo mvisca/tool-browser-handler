@@ -66,8 +66,10 @@ fi
 
 if [ "${1:-}" = --uninstall ]; then
   claude_settings remove
-  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-  rm -f "$PLIST"
+  if [ "$(uname)" = Darwin ]; then
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    rm -f "$PLIST"
+  fi
   [ -L "$LINK" ] && rm -f "$LINK"
   [ -L "$SKILL_LINK" ] && rm -f "$SKILL_LINK"
   echo "browser-handler: desinstalado"
@@ -122,13 +124,26 @@ chmod +x "$REPO/bin/browser-handler"
 for f in browser-handler-proxy browser-handler-approve; do
   [ -f "$REPO/bin/$f" ] && chmod +x "$REPO/bin/$f"
 done
-mkdir -p "$HOME/.local/bin" "$HOME/.local/state/browser-handler" "$(dirname "$PLIST")"
+mkdir -p "$HOME/.local/bin" "$HOME/.local/state/browser-handler"
+[ "$(uname)" = Darwin ] && mkdir -p "$(dirname "$PLIST")"
 ln -sfn "$REPO/bin/browser-handler" "$LINK"
 mkdir -p "$(dirname "$SKILL_LINK")"
 [ -e "$SKILL_LINK" ] && [ ! -L "$SKILL_LINK" ] || ln -sfn "$REPO/skills/browser-handler" "$SKILL_LINK"
 
-[ -x "$REPO/.venv/bin/python" ] || uv venv -q "$REPO/.venv"
-uv pip install -q --python "$REPO/.venv/bin/python" -r "$REPO/requirements.txt"
+if command -v uv >/dev/null 2>&1; then
+  [ -x "$REPO/.venv/bin/python" ] || uv venv -q "$REPO/.venv"
+  uv pip install -q --python "$REPO/.venv/bin/python" -r "$REPO/requirements.txt"
+else
+  [ -x "$REPO/.venv/bin/python" ] || python3 -m venv "$REPO/.venv"
+  "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
+fi
+
+# Linux: sin icono de barra de menús ni LaunchAgent; el diálogo de aprobación usa zenity.
+if [ "$(uname)" != Darwin ]; then
+  claude_settings add
+  echo "browser-handler: instalado (CLI: $LINK)"
+  exit 0
+fi
 
 # KeepAlive solo si muere con error: "Salir del icono" lo deja cerrado hasta el próximo login.
 cat >"$PLIST" <<EOF

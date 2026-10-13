@@ -395,7 +395,8 @@ start() {
   log="$STATE_DIR/$name.proxy.log"
   # El proxy lanza el navegador con --remote-debugging-pipe y sirve CDP solo en 127.0.0.1:$port.
   nohup "$PY" "$REPO/bin/browser-handler-proxy" --instance "$name" --port "$port" \
-    --browser-bin "$bin" --profile-dir "$profile" >>"$log" 2>&1 </dev/null &
+    --browser-bin "$bin" --profile-dir "$profile" \
+    ${BROWSER_HANDLER_BROWSER_ARGS:+-- $BROWSER_HANDLER_BROWSER_ARGS} >>"$log" 2>&1 </dev/null &
   pid=$!
   disown "$pid" 2>/dev/null || true
   for i in $(seq 1 80); do

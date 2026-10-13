@@ -146,8 +146,9 @@ class Proxy:
         reader = asyncio.StreamReader(limit=2 ** 31)
         await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(from_r, "rb", 0))
         self.wtransport, _ = await loop.connect_write_pipe(asyncio.Protocol, os.fdopen(to_w, "wb", 0))
-        asyncio.create_task(self.read_pipe(reader))
-        asyncio.create_task(self.watch_browser())
+        # Referencia fuerte: asyncio solo guarda las tareas con referencia débil y el GC destruiría
+        # el lector del pipe en plena espera (el proxy saldría y mataría al navegador).
+        self.bg_tasks = [asyncio.create_task(self.read_pipe(reader)), asyncio.create_task(self.watch_browser())]
 
     async def watch_browser(self):
         await self.proc.wait()

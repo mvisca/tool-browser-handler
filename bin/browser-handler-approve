@@ -94,12 +94,18 @@ return text 1 of (button returned of r)"
 if [ "${BROWSER_HANDLER_APPROVE_DRYRUN:-}" = 1 ]; then
   printf '%s\n' "$script" >&2
   ans="${BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER:-N}"
-else
+elif [ "$(uname)" = Darwin ]; then
   afplay /System/Library/Sounds/Glass.aiff >/dev/null 2>&1 &
   # Diálogo nativo con teclas n/y/a (PyObjC del repo); si falla, el de AppleScript.
   repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
   ans="$("$repo/.venv/bin/python" "$repo/bin/browser-handler-dialog" "${plain%%$'\n'*}" "${plain#*$'\n'}" "$give_up" 2>/dev/null)" || ans=""
   case "$ans" in N|Y|A) ;; *) ans="$(osascript -e "$script" 2>/dev/null)" || ans=N ;; esac
+else
+  # Linux: zenity. Aceptar = Y, Cancelar/cerrar/timeout = N, botón extra = A.
+  out="$(zenity --question --title=browser-handler --text="$(printf '%s' "$plain" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g')" \
+    --ok-label="Y — esta vez" --cancel-label="N — denegar" --extra-button="A — siempre" \
+    --timeout="$give_up" 2>/dev/null)" && ans=Y || ans=N
+  case "$out" in "A —"*) ans=A ;; esac
 fi
 
 case "$ans" in N|Y|A) ;; *) ans=N ;; esac

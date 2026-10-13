@@ -1,4 +1,4 @@
 aiohttp
-pyobjc-framework-Cocoa
+pyobjc-framework-Cocoa; sys_platform == "darwin"
 pytest
 pytest-asyncio
