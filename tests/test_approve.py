@@ -47,6 +47,35 @@ def test_readable_text_and_risk():
     assert "Riesgo medio · chrome" in s
     assert "Page.navigate" in s
     assert "Riesgo ALTO" in run("chrome", "Runtime.evaluate", '{"expression":"1"}').stderr
+    for m in ("Browser.grantPermissions", "DOM.setFileInputFiles", "Network.getCookies", "Fetch.enable"):
+        assert "Riesgo ALTO" in run("chrome", m, "{}").stderr, m
+
+
+def test_permissions_and_sensitive_details():
+    s = run(
+        "chrome",
+        "Browser.grantPermissions",
+        '{"permissions":["videoCapture","audioCapture"],"origin":"https://meet.example.com"}',
+    ).stderr
+    assert "Otorgar permiso de: cámara (videoCapture), micrófono (audioCapture) en https://meet.example.com" in s
+    assert "Riesgo ALTO · chrome" in s
+
+    s2 = run(
+        "chrome",
+        "Browser.setPermission",
+        '{"permission":{"name":"geolocation"},"setting":"granted","origin":"https://maps.example.com"}',
+    ).stderr
+    assert "Otorgar permiso de: ubicación (GPS) (geolocation) en https://maps.example.com" in s2
+
+    s3 = run(
+        "chrome",
+        "Browser.setPermission",
+        '{"permission":{"name":"notifications"},"setting":"denied"}',
+    ).stderr
+    assert "Denegar permiso de: notificaciones (notifications)" in s3
+
+    s4 = run("chrome", "DOM.setFileInputFiles", '{"files":["/tmp/dni.pdf"]}').stderr
+    assert "Subir archivos locales: /tmp/dni.pdf" in s4
 
 
 def test_empty_params_and_truncated_json():

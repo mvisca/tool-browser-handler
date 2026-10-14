@@ -97,6 +97,97 @@ def test_whitelist_relee_tras_edicion_externa(wl, state_dir):
     assert other.allows("Input.dispatchKeyEvent")
 
 
+def test_whitelist_ttl_escritura_5d_sensibles_1d_y_criticos_no_persistibles(state_dir, log, approver_log, monkeypatch):
+    now = [1_700_000_000]
+    w = Whitelist(state_dir / "whitelist", SEED, now_fn=lambda: now[0])
+
+    # Críticos dependientes de parámetro (permisos, archivos, TLS): nunca se persisten
+    for m in (
+        "Browser.grantPermissions",
+        "Browser.setPermission",
+        "DOM.setFileInputFiles",
+        "Browser.setDownloadBehavior",
+        "Security.setIgnoreCertificateErrors",
+    ):
+        with pytest.raises(ValueError, match="no persistible"):
+            w.add(m)
+        assert not w.allows(m)
+
+    # En el Gate, responder "A" a un método no persistible aprueba esta llamada pero vuelve a preguntar en la siguiente
+    monkeypatch.setenv("FAKE_ANSWER", "A")
+    g = make_gate(w, log, state_dir)
+    assert asyncio.run(g.check(1, "Browser.grantPermissions", {"permissions": ["notifications"]})) is None
+    assert not w.allows("Browser.grantPermissions")
+    assert asyncio.run(g.check(1, "Browser.grantPermissions", {"permissions": ["videoCapture"]})) is None
+    assert approver_calls(approver_log) == ["Browser.grantPermissions", "Browser.grantPermissions"]
+
+    # Sensibles específicos (TTL estricto: 1 día)
+    for m in (
+        "Network.getCookies",
+        "Fetch.enable",
+        "DeviceAccess.enable",
+        "Emulation.setGeolocationOverride",
+    ):
+        w.add(m)
+    # Escritura estándar (TTL: 5 días)
+    w.add("Page.navigate")
+    w.add("Input.dispatch*")
+    # Lectura segura / comodín de lectura (sin TTL)
+    w.add("Network.get*")
+    w.add("DOM.getAttributes")
+
+    # Justo antes de 1 día están activos los de 1d y 5d
+    now[0] += 86400 - 1
+    assert w.allows("Network.getCookies")
+    assert w.allows("Fetch.enable")
+    assert w.allows("Page.navigate")
+
+    # Al cumplirse 1 día caducan los sensibles (1d), pero escritura (5d) sigue viva
+    now[0] += 1
+    for m in (
+        "Network.getCookies",
+        "Fetch.enable",
+        "DeviceAccess.enable",
+        "Emulation.setGeolocationOverride",
+    ):
+        assert not w.allows(m), m
+    assert w.allows("Page.navigate")
+    assert w.allows("Input.dispatchMouseEvent")
+    assert w.allows("Network.getResponseBody")
+    assert w.allows("DOM.getAttributes")
+
+    # Justo antes de los 5 días desde el alta siguen activos los de escritura estándar
+    now[0] += 4 * 86400 - 1
+    assert w.allows("Page.navigate")
+    assert w.allows("Input.dispatchMouseEvent")
+
+    # A los 5 días exactos caducan los de escritura, pero lectura y semilla permanecen
+    now[0] += 1
+    assert not w.allows("Page.navigate")
+    assert not w.allows("Input.dispatchMouseEvent")
+    assert "Page.navigate" not in (state_dir / "whitelist").read_text().splitlines()
+    assert w.allows("Network.getResponseBody")
+    assert w.allows("DOM.getAttributes")
+    assert w.allows("Page.createIsolatedWorld")
+
+
+def test_whitelist_ttl_migra_desde_actions_jsonl(state_dir):
+    p = state_dir / "whitelist"
+    p.write_text(SEED.read_text() + "\nPage.navigate\nRuntime.evaluate\nDOM.getAttributes\n")
+    (state_dir / "actions.jsonl").write_text(
+        json.dumps({"ts": "2026-10-06T12:00:00+02:00", "method": "Page.navigate", "decision": "A"}) + "\n"
+        + json.dumps({"ts": "2026-10-12T12:00:00+02:00", "method": "Runtime.evaluate", "decision": "A"}) + "\n"
+    )
+    # 2026-10-14T12:00:00+02:00 -> Page.navigate (8 días) caducado; Runtime.evaluate (2 días) sigue vivo
+    from datetime import datetime
+    now_ts = int(datetime.fromisoformat("2026-10-14T12:00:00+02:00").timestamp())
+    w = Whitelist(p, SEED, now_fn=lambda: now_ts)
+    assert not w.allows("Page.navigate")
+    assert w.allows("Runtime.evaluate")
+    assert w.allows("DOM.getAttributes")
+    assert "Page.navigate" not in p.read_text().splitlines()
+
+
 # --- Log ---
 
 def test_actionlog_formato(log, state_dir):

@@ -428,12 +428,15 @@ class Proxy:
                 await stopped
             stopped.cancel()
         finally:
-            self.inst_file.unlink(missing_ok=True)
             for c in list(self.clients.values()):
                 self.drop_client(c)
                 await c.ws.close()
             await self.terminate_browser()
+            for t in getattr(self, "bg_tasks", ()):
+                t.cancel()
+            await asyncio.gather(*getattr(self, "bg_tasks", ()), return_exceptions=True)
             await runner.cleanup()
+            self.inst_file.unlink(missing_ok=True)
         return self.exit_code
 
 

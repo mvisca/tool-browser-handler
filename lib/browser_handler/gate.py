@@ -10,6 +10,31 @@ from datetime import datetime
 from pathlib import Path
 
 METHOD_RE = re.compile(r"^[A-Z][A-Za-z]+\.[A-Za-z]+\*?$")
+TTL_RE = re.compile(r"^#\s*ttl\s+(\S+)\s+(\d+)\s*$")
+WRITE_TTL = 5 * 86400   # 5 días: escritura e interacción general
+STRICT_TTL = 1 * 86400  # 1 día: cookies/storage, intercepción Fetch, dispositivos, GPS
+
+NEVER_WHITELIST = {
+    "Browser.grantPermissions",
+    "Browser.setPermission",
+    "Browser.setDownloadBehavior",
+    "Page.setDownloadBehavior",
+    "Page.handleFileChooser",
+    "DOM.setFileInputFiles",
+    "Security.setIgnoreCertificateErrors",
+    "Security.setOverrideCertificateErrors",
+    "Security.handleCertificateError",
+}
+NEVER_KEYWORDS = ("Permission", "Certificate", "Download", "FileInput", "FileChooser")
+
+STRICT_DOMAINS = {
+    "DeviceAccess", "BluetoothEmulation", "WebAuthn", "FedCm",
+    "Fetch", "Storage", "DOMStorage", "IndexedDB",
+}
+STRICT_METHODS = {
+    "Emulation.setGeolocationOverride",
+}
+STRICT_KEYWORDS = ("Cookie", "Credential", "Geolocation")
 
 PAUSED = "humano al control (pausa)"
 DENIED = "denegado por el humano"
@@ -21,50 +46,176 @@ def summary(params):
     return json.dumps(params, ensure_ascii=False)[:300]
 
 
+def method_ttl(method, seed=(), write_ttl=WRITE_TTL, strict_ttl=STRICT_TTL):
+    if method in seed:
+        return None
+    dom, _, name = method.rstrip("*").partition(".")
+    if (
+        method in NEVER_WHITELIST
+        or (name != "resetPermissions" and any(k in name for k in NEVER_KEYWORDS))
+    ):
+        return 0
+    if dom in STRICT_DOMAINS or method in STRICT_METHODS or any(k in name for k in STRICT_KEYWORDS):
+        return strict_ttl
+    if name in ("enable", "disable") or name.startswith(("get", "query", "describe", "resolve")):
+        return None
+    return write_ttl
+
+
+def is_write_method(method, seed=()):
+    return method_ttl(method, seed) is not None
+
+
 class Whitelist:
-    def __init__(self, path, seed_path):
+    def __init__(self, path, seed_path, ttl=WRITE_TTL, strict_ttl=STRICT_TTL, now_fn=time.time):
         self.path = Path(path)
+        self.seed_path = Path(seed_path)
+        self.ttl = ttl
+        self.strict_ttl = strict_ttl
+        self._now = now_fn
+        self._seed = {
+            l.strip() for l in self.seed_path.read_text().splitlines()
+            if l.strip() and not l.strip().startswith("#")
+        }
         if not self.path.exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(seed_path, self.path)
+            shutil.copyfile(self.seed_path, self.path)
         self._stamp = None
         self._exact = set()
         self._prefixes = []
+        self._expires = {}
         self._reload()
 
+    def _ttl_for(self, method):
+        return method_ttl(method, self._seed, write_ttl=self.ttl, strict_ttl=self.strict_ttl)
+
+    def _approval_times(self):
+        actions = self.path.parent / "actions.jsonl"
+        if not actions.exists():
+            return {}
+        times = {}
+        try:
+            for line in actions.read_text().splitlines():
+                if '"A"' not in line:
+                    continue
+                e = json.loads(line)
+                if e.get("decision") == "A" and "method" in e and "ts" in e:
+                    times[e["method"]] = int(datetime.fromisoformat(e["ts"]).timestamp())
+        except Exception:
+            pass
+        return times
+
     def _reload(self):
-        # Relee solo si cambió (mtime + tamaño): la CLI u otras instancias lo editan
+        # Relee si cambió en disco o si venció algún método con TTL
+        now = int(self._now())
         st = self.path.stat()
         stamp = (st.st_mtime_ns, st.st_size)
-        if stamp == self._stamp:
+        if stamp == self._stamp and not any(exp <= now for exp in self._expires.values()):
             return
-        exact, prefixes = set(), []
-        for line in self.path.read_text().splitlines():
-            line = line.strip()
+        raw_lines = self.path.read_text().splitlines()
+        ttls, body = {}, []
+        for raw in raw_lines:
+            m_ttl = TTL_RE.match(raw.strip())
+            if m_ttl:
+                ttls[m_ttl.group(1)] = int(m_ttl.group(2))
+            else:
+                body.append(raw)
+
+        approvals = None
+        exact, prefixes, expires, out_lines = set(), [], {}, []
+        dirty = False
+        for raw in body:
+            line = raw.strip()
             if not line or line.startswith("#"):
+                out_lines.append(raw)
                 continue
+            ttl = self._ttl_for(line)
+            if ttl == 0:
+                dirty = True
+                continue
+            if ttl is not None:
+                exp = ttls.get(line)
+                max_exp = int(now + ttl)
+                if exp is None:
+                    if approvals is None:
+                        approvals = self._approval_times()
+                    exp = int(approvals.get(line, now) + ttl)
+                    dirty = True
+                elif exp > max_exp:
+                    exp = max_exp
+                    dirty = True
+                if exp <= now:
+                    dirty = True
+                    continue
+                expires[line] = exp
+                out_lines.append(f"# ttl {line} {exp}")
+            out_lines.append(line)
             if line.endswith("*"):
                 prefixes.append(line[:-1])
             else:
                 exact.add(line)
-        self._exact, self._prefixes, self._stamp = exact, prefixes, stamp
+
+        if ttls != expires:
+            dirty = True
+        if dirty:
+            self.path.write_text("\n".join(out_lines) + ("\n" if out_lines else ""))
+            st = self.path.stat()
+            stamp = (st.st_mtime_ns, st.st_size)
+        self._exact, self._prefixes, self._expires, self._stamp = exact, prefixes, expires, stamp
 
     def allows(self, method):
         self._reload()
-        return method in self._exact or any(method.startswith(p) for p in self._prefixes)
+        ttl = self._ttl_for(method)
+        if ttl == 0:
+            return False
+        if method in self._exact:
+            return True
+        strict = ttl == self.strict_ttl
+        return any(
+            method.startswith(p) and (not strict or self._ttl_for(p + "*") == self.strict_ttl)
+            for p in self._prefixes
+        )
+
+    def list(self):
+        self._reload()
+        return [l.strip() for l in self.path.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
 
     def add(self, method):
         if not METHOD_RE.match(method or ""):
             raise ValueError(f"método inválido: {method!r}")
+        ttl = self._ttl_for(method)
+        if ttl == 0:
+            raise ValueError(f"método no persistible por seguridad: {method!r}")
         self._reload()
         if method in self._exact or (method.endswith("*") and method[:-1] in self._prefixes):
-            return
+            return False
         text = self.path.read_text()
+        now = int(self._now())
         with open(self.path, "a") as f:
             if text and not text.endswith("\n"):
                 f.write("\n")
+            if ttl is not None:
+                f.write(f"# ttl {method} {int(now + ttl)}\n")
             f.write(method + "\n")
         self._reload()
+        return True
+
+    def remove(self, method):
+        if not METHOD_RE.match(method or ""):
+            raise ValueError(f"método inválido: {method!r}")
+        self._reload()
+        if method not in self._exact and not (method.endswith("*") and method[:-1] in self._prefixes):
+            return False
+        out = []
+        for raw in self.path.read_text().splitlines():
+            s = raw.strip()
+            m_ttl = TTL_RE.match(s)
+            if s == method or (m_ttl and m_ttl.group(1) == method):
+                continue
+            out.append(raw)
+        self.path.write_text("\n".join(out) + ("\n" if out else ""))
+        self._reload()
+        return True
 
 
 class ActionLog:

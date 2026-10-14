@@ -315,3 +315,43 @@ def test_sessions_cli(cli):
     assert f"claude-t · [claude] · pid {my_pid} · {cli.project}" in out_sess
     assert f"agy-test · [agy] · pid {my_pid} · {cli.home}" in out_sess
 
+
+def test_sessions_filtra_hub_y_deduplica(cli, tmp_path):
+    sess_dir = cli.state / "sessions"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    bindir = tmp_path / "bin"
+
+    # Symlink a /usr/bin/yes como `agy` (conserva firma Mach-O, no hace exec y acepta `--hub`)
+    agy_bin = bindir / "agy"
+    agy_bin.symlink_to("/usr/bin/yes")
+
+    hub_proc = subprocess.Popen(
+        [str(agy_bin), "--hub", "--hub-port=54142"], cwd=str(cli.project), stdout=subprocess.PIPE
+    )
+    cli_proc = subprocess.Popen([str(agy_bin)], cwd=str(cli.project), stdout=subprocess.PIPE)
+    try:
+        # Aunque exista un fichero previo de agy --hub y un agy-<pid> duplicado del mismo proceso CLI:
+        (sess_dir / f"agy-{hub_proc.pid}").write_text(f"{hub_proc.pid} agy {cli.project}\n")
+        (sess_dir / f"agy-{cli_proc.pid}").write_text(f"{cli_proc.pid} agy {cli.project}\n")
+        (sess_dir / "conv-activa-1234").write_text(f"{cli_proc.pid} agy {cli.project}\n")
+
+        env = dict(cli.env)
+        env.pop("BROWSER_HANDLER_NO_PROC_SCAN", None)
+        r = subprocess.run([str(CLI), "status", "--json"], env=env, capture_output=True, text=True, timeout=30)
+        data = json.loads(r.stdout)
+        by_pid = {s["pid"]: s for s in data["sessions"]}
+
+        # El proceso --hub fue purgado y no se vuelve a registrar
+        assert hub_proc.pid not in by_pid
+        assert not (sess_dir / f"agy-{hub_proc.pid}").exists()
+
+        # El proceso CLI activo conserva únicamente su sesión con ID de conversación (sin duplicado agy-<pid>)
+        assert cli_proc.pid in by_pid
+        assert by_pid[cli_proc.pid]["id"] == "conv-activa-1234"
+        assert not (sess_dir / f"agy-{cli_proc.pid}").exists()
+    finally:
+        for p in (hub_proc, cli_proc):
+            p.terminate()
+            p.wait(timeout=5)
+
+

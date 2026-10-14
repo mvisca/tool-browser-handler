@@ -22,6 +22,92 @@ except ValueError:
     p = None
 g = (p or {}).get
 B, M, A = "bajo", "medio", "ALTO"
+PERM_NAMES = {
+    "videoCapture": "cámara",
+    "camera": "cámara",
+    "audioCapture": "micrófono",
+    "microphone": "micrófono",
+    "geolocation": "ubicación (GPS)",
+    "notifications": "notificaciones",
+    "clipboardReadWrite": "leer y escribir portapapeles",
+    "clipboard-read": "leer portapapeles",
+    "clipboardSanitizedWrite": "escribir portapapeles",
+    "clipboard-write": "escribir portapapeles",
+    "displayCapture": "captura de pantalla",
+    "display-capture": "captura de pantalla",
+    "midi": "dispositivos MIDI",
+    "midiSysex": "dispositivos MIDI (SysEx)",
+    "sensors": "sensores del dispositivo",
+    "accelerometer": "acelerómetro",
+    "gyroscope": "giroscopio",
+    "magnetometer": "magnetómetro",
+    "ambient-light-sensor": "sensor de luz",
+    "backgroundSync": "sincronización en segundo plano",
+    "background-sync": "sincronización en segundo plano",
+    "periodicBackgroundSync": "sincronización periódica",
+    "backgroundFetch": "descarga en segundo plano",
+    "idleDetection": "detección de inactividad",
+    "idle-detection": "detección de inactividad",
+    "wakeLockScreen": "mantener pantalla activa",
+    "wakeLockSystem": "mantener sistema activo",
+    "screen-wake-lock": "mantener pantalla activa",
+    "storageAccess": "acceso a cookies entre sitios",
+    "topLevelStorageAccess": "acceso a cookies entre sitios",
+    "storage-access": "acceso a cookies entre sitios",
+    "durableStorage": "almacenamiento persistente",
+    "persistent-storage": "almacenamiento persistente",
+    "localFonts": "fuentes locales del sistema",
+    "local-fonts": "fuentes locales del sistema",
+    "windowManagement": "gestión de ventanas y pantallas",
+    "window-placement": "gestión de ventanas y pantallas",
+    "paymentHandler": "pagos",
+    "protectedMediaIdentifier": "contenido protegido (DRM)",
+    "ProtectedMediaIdentifier": "contenido protegido (DRM)",
+    "capturedSurfaceControl": "control de ventana/pestaña capturada",
+    "speakerSelection": "selección de altavoces",
+    "speaker-selection": "selección de altavoces",
+    "keyboardLock": "bloqueo de teclado",
+    "pointerLock": "bloqueo del ratón",
+    "handTracking": "seguimiento de manos (VR/AR)",
+    "vr": "realidad virtual (VR)",
+    "ar": "realidad aumentada (AR)",
+    "localNetworkAccess": "acceso a la red local",
+    "webPrinting": "impresión directa",
+    "smartCard": "tarjeta inteligente",
+}
+SETTING_VERBS = {
+    "granted": "Otorgar",
+    "denied": "Denegar",
+    "prompt": "Restablecer (preguntar)",
+}
+
+
+def fmt_perm(item):
+    raw_name = (item.get("name") if isinstance(item, dict) else item) or "?"
+    raw_name = str(raw_name)
+    es = PERM_NAMES.get(raw_name)
+    return f"{es} ({raw_name})" if es else raw_name
+
+
+def describe_permissions():
+    origin = f" en {g('origin')}" if g("origin") else ""
+    if method == "Browser.grantPermissions":
+        perms = g("permissions")
+        items = [fmt_perm(x) for x in perms] if isinstance(perms, list) and perms else []
+        lista = ", ".join(items) if items else "sin especificar"
+        return f"Otorgar permiso de: {lista}{origin}"
+    if method == "Browser.setPermission":
+        perm = fmt_perm(g("permission") or "?")
+        verb = SETTING_VERBS.get(str(g("setting") or "granted"), f"Configurar ({g('setting')})")
+        return f"{verb} permiso de: {perm}{origin}"
+    return f"Restablecer permisos del navegador{origin}"
+
+
+files = g("files") if isinstance(g("files"), list) else []
+files_str = ", ".join(str(f) for f in files[:3]) + ("…" if len(files) > 3 else "")
+dl_extra = " → ".join(str(x) for x in (g("behavior"), g("downloadPath")) if x)
+geo_extra = f" ({g('latitude')}, {g('longitude')})" if g("latitude") is not None and g("longitude") is not None else ""
+
 # Método → (qué hace, riesgo). Frases cortas, en lenguaje llano.
 KNOWN = {
     "Page.navigate": (f"Abrir {g('url', 'una dirección')}", M),
@@ -46,9 +132,28 @@ KNOWN = {
     "Autofill.setAddresses": ("Cargar direcciones de prueba para autocompletar", B),
     "DOM.resolveNode": ("Localizar un elemento de la página", B),
     "Accessibility.queryAXTree": ("Buscar elementos por accesibilidad", B),
+    "Browser.grantPermissions": (describe_permissions(), A),
+    "Browser.setPermission": (describe_permissions(), A),
+    "Browser.resetPermissions": (describe_permissions(), M),
+    "Browser.setDownloadBehavior": (f"Configurar descarga de archivos{f' ({dl_extra})' if dl_extra else ''}", A),
+    "Page.setDownloadBehavior": (f"Configurar descarga de archivos{f' ({dl_extra})' if dl_extra else ''}", A),
+    "Page.handleFileChooser": ("Seleccionar archivos locales del disco", A),
+    "DOM.setFileInputFiles": (f"Subir archivos locales: {files_str}" if files_str else "Subir archivos locales a la página", A),
+    "Emulation.setGeolocationOverride": (f"Simular ubicación geográfica GPS{geo_extra}", A),
+    "Security.setIgnoreCertificateErrors": ("Ignorar errores de certificado TLS/HTTPS", A),
+    "Security.setOverrideCertificateErrors": ("Interceptar errores de certificado TLS/HTTPS", A),
+    "Security.handleCertificateError": ("Aceptar o rechazar un certificado TLS inválido", A),
+    "Network.getCookies": ("Leer las cookies de sesión", A),
+    "Network.getAllCookies": ("Leer todas las cookies del navegador", A),
 }
 if method in KNOWN:
     what, risk = KNOWN[method]
+elif dom in ("DeviceAccess", "BluetoothEmulation", "WebAuthn", "FedCm"):
+    what, risk = (f"Acceder a dispositivos o credenciales ({dom})", A)
+elif dom == "Fetch" and name != "disable":
+    what, risk = ("Interceptar o modificar tráfico de red", A)
+elif dom in ("Storage", "DOMStorage", "IndexedDB") or "Cookie" in name or method.startswith(("Network.clear", "Network.delete")):
+    what, risk = ("Leer, modificar o borrar cookies/datos del sitio", A)
 elif name in ("enable", "disable"):
     what, risk = (f"{'Activar' if name == 'enable' else 'Desactivar'} la observación de {dom}", B)
 elif dom == "Debugger" and name.startswith("set"):
@@ -57,8 +162,6 @@ elif name.startswith(("get", "query", "describe", "resolve")):
     what, risk = ("Leer información", B)
 elif dom == "Emulation":
     what, risk = ("Simular otro dispositivo, red o ubicación", B)
-elif dom == "Storage" or method.startswith(("Network.clear", "Network.delete")):
-    what, risk = ("Leer o borrar datos guardados del sitio", A)
 elif method.startswith("Network.set"):
     what, risk = ("Cambiar cómo funciona la red", M)
 else:
