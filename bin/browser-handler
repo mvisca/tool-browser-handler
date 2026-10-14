@@ -573,9 +573,10 @@ agent_type_of_pid() {
   esac
 }
 
-# "<id> <pid> <tipo> <cwd>" por sesión viva; borra las de procesos muertos (SessionEnd/Stop no llega si se mata la TUI).
+# "<id> <pid> <tipo> <cwd>" por sesión viva; borra las de procesos muertos y registra procesos claude/agy activos sin fichero.
 live_sessions() {
-  local f pid agent cwd atype
+  local f pid agent cwd atype seen=" " comm args
+  mkdir -p "$SESSIONS"
   for f in "$SESSIONS"/*; do
     [ -f "$f" ] || continue
     read -r pid agent cwd <"$f" || true
@@ -591,13 +592,37 @@ live_sessions() {
     fi
     atype=$(agent_type_of_pid "$pid")
     if [ -n "$atype" ]; then
+      seen="$seen$pid "
       echo "$(basename "$f") $pid $atype $cwd"
     elif [ -n "$agent" ]; then
+      seen="$seen$pid "
       echo "$(basename "$f") $pid $agent $cwd"
     else
       rm -f "$f"
     fi
   done
+  if [ -z "${BROWSER_HANDLER_NO_PROC_SCAN:-}" ]; then
+    while read -r pid comm args; do
+      [ -n "$pid" ] || continue
+      case "$seen" in *" $pid "*) continue ;; esac
+      comm=$(printf '%s' "${comm##*/}" | tr '[:upper:]' '[:lower:]')
+      atype=""
+      case "$comm" in
+        claude)
+          case "$args" in *--chrome-native-host*|*mcp-serve*) continue ;; esac
+          atype="claude" ;;
+        agy)
+          case "$args" in *--hub*) continue ;; esac
+          atype="agy" ;;
+      esac
+      [ -n "$atype" ] || continue
+      cwd=$(lsof -a -d cwd -F n -p "$pid" 2>/dev/null | sed -n 's/^n//p' | head -1)
+      [ -n "$cwd" ] || continue
+      echo "$pid $atype $cwd" >"$SESSIONS/$atype-$pid"
+      seen="$seen$pid "
+      echo "$atype-$pid $pid $atype $cwd"
+    done <<< "$(ps -axo pid=,comm=,args= 2>/dev/null)"
+  fi
 }
 
 session_start() {

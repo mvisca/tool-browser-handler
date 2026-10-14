@@ -62,6 +62,7 @@ class Env:
             "BROWSER_HANDLER": "chrome",
             "FAKE_ANSWER": "N",
             "FAKE_CLAUDE_LOG": str(self.claude_log),
+            "BROWSER_HANDLER_NO_PROC_SCAN": "1",
         }
         self.base = free_base()
         self.env["BROWSER_HANDLER_PORT_BASE"] = str(self.base)
