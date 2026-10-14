@@ -215,10 +215,10 @@ status() {
     done <<< "$others"
     printf '],"sessions":['
     first=1
-    while read -r id pid cwd; do
+    while read -r id pid agent cwd; do
       [ -n "$id" ] || continue
       [ $first = 1 ] || printf ','; first=0
-      printf '{"id":%s,"pid":%s,"cwd":%s}' "$(json_str "$id")" "$pid" "$(json_str "$cwd")"
+      printf '{"id":%s,"pid":%s,"agent":%s,"cwd":%s}' "$(json_str "$id")" "$pid" "$(json_str "$agent")" "$(json_str "$cwd")"
     done <<< "$(live_sessions)"
     printf '],"profiles":['
     first=1
@@ -258,7 +258,20 @@ status() {
     done <<< "$others"
     [ $own_exposed = 1 ] && echo "  ⚠ un proxy propio escucha fuera de loopback"
     echo "  puertos: $(port_entries | awk '{printf "%s%s:%s", (NR>1 ? " " : ""), $1, $2}')"
-    echo "  sesiones de Claude Code: $(live_sessions | grep -c . || true) · perfiles: $(profiles | awk '{printf "%s%s (%d MB)", (NR>1 ? ", " : ""), $1, $2/1024} END {if (!NR) printf "ninguno"}')"
+    local total_sess c_claude c_agy sess_str="" parts=""
+    total_sess=$(live_sessions | grep -c . || true)
+    if [ "$total_sess" -eq 0 ]; then
+      sess_str="0"
+    else
+      c_claude=$(live_sessions | awk '$3 == "claude"' | grep -c . || true)
+      c_agy=$(live_sessions | awk '$3 == "agy"' | grep -c . || true)
+      [ "$c_claude" -gt 0 ] && parts="${c_claude} claude"
+      if [ "$c_agy" -gt 0 ]; then
+        parts="${parts:+$parts · }${c_agy} agy"
+      fi
+      sess_str="$total_sess${parts:+ ($parts)}"
+    fi
+    echo "  sesiones de agentes: $sess_str · perfiles: $(profiles | awk '{printf "%s%s (%d MB)", (NR>1 ? ", " : ""), $1, $2/1024} END {if (!NR) printf "ninguno"}')"
   fi
   [ $exposed = 1 ] && return 2
   [ -n "$insts" ] && return 0
@@ -529,28 +542,58 @@ for line in sys.stdin:
 '
 }
 
-# --- sesiones de Claude Code (hooks SessionStart / SessionEnd)
+# --- sesiones de agentes (Claude Code y Antigravity)
 hook_field() { printf '%s' "$2" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" | head -1; }
+hook_first_array_str() { printf '%s' "$2" | sed -n "s/.*\"$1\" *: *\[ *\"\([^\"]*\)\".*/\1/p" | head -1; }
 
-# El proceso `claude` del que cuelga el hook (el hook corre bajo un shell hijo suyo).
-claude_pid() {
-  local p=$PPID i
+# El proceso del agente (claude o agy/antigravity) del que cuelga el hook (el hook corre bajo un shell hijo suyo).
+# Retorna: "<pid> <tipo>" donde tipo es 'claude' o 'agy'
+agent_pid() {
+  local p=$PPID i comm
   for i in 1 2 3 4 5 6 7 8; do
-    [ "$(basename "$(ps -p "$p" -o comm= 2>/dev/null)")" = claude ] && { echo "$p"; return 0; }
+    comm=$(basename "$(ps -p "$p" -o comm= 2>/dev/null)" | tr '[:upper:]' '[:lower:]')
+    case "$comm" in
+      claude) echo "$p claude"; return 0 ;;
+      agy|antigravity*) echo "$p agy"; return 0 ;;
+    esac
     p=$(ps -p "$p" -o ppid= 2>/dev/null | tr -d ' ')
     [ -n "$p" ] && [ "$p" -gt 1 ] || break
   done
   return 1
 }
 
-# "<id> <pid> <cwd>" por sesión viva; borra las de procesos muertos (SessionEnd no llega si se mata la TUI).
+# Determina el tipo de agente ('claude' o 'agy') de un PID en marcha
+agent_type_of_pid() {
+  local pid=$1 comm
+  comm=$(basename "$(ps -p "$pid" -o comm= 2>/dev/null)" | tr '[:upper:]' '[:lower:]')
+  case "$comm" in
+    claude) echo "claude" ;;
+    agy|antigravity*) echo "agy" ;;
+    *) echo "" ;;
+  esac
+}
+
+# "<id> <pid> <tipo> <cwd>" por sesión viva; borra las de procesos muertos (SessionEnd/Stop no llega si se mata la TUI).
 live_sessions() {
-  local f pid cwd
+  local f pid agent cwd atype
   for f in "$SESSIONS"/*; do
     [ -f "$f" ] || continue
-    read -r pid cwd <"$f" || true
-    if [ -n "${pid:-}" ] && [ "$(basename "$(ps -p "$pid" -o comm= 2>/dev/null)")" = claude ]; then
-      echo "$(basename "$f") $pid $cwd"
+    read -r pid agent cwd <"$f" || true
+    [ -n "$pid" ] || { rm -f "$f"; continue; }
+    # Compatibilidad con formato antiguo "<pid> <cwd>"
+    if [ "$agent" != "claude" ] && [ "$agent" != "agy" ]; then
+      cwd="$agent${cwd:+ }$cwd"
+      agent=""
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      rm -f "$f"
+      continue
+    fi
+    atype=$(agent_type_of_pid "$pid")
+    if [ -n "$atype" ]; then
+      echo "$(basename "$f") $pid $atype $cwd"
+    elif [ -n "$agent" ]; then
+      echo "$(basename "$f") $pid $agent $cwd"
     else
       rm -f "$f"
     fi
@@ -558,28 +601,49 @@ live_sessions() {
 }
 
 session_start() {
-  local in id cpid
+  local in id pid_type apid atype cwd
   in=$(cat)
+  # Claude Code usa session_id y cwd; Antigravity usa conversationId y workspacePaths
   id=$(hook_field session_id "$in")
+  [ -n "$id" ] || id=$(hook_field conversationId "$in")
   case "$id" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
-  cpid=$(claude_pid) || return 0
+
+  pid_type=$(agent_pid) || return 0
+  read -r apid atype <<< "$pid_type"
+
+  cwd=$(hook_field cwd "$in")
+  [ -n "$cwd" ] || cwd=$(hook_first_array_str workspacePaths "$in")
+  [ -n "$cwd" ] || cwd="$PWD"
+
   mkdir -p "$SESSIONS"
-  echo "$cpid $(hook_field cwd "$in")" >"$SESSIONS/$id"
+  echo "$apid $atype $cwd" >"$SESSIONS/$id"
 }
 
 session_end() {
-  local in id cpid=""
+  local in id apid=""
   in=$(cat)
   id=$(hook_field session_id "$in")
-  case "$id" in ""|*[!A-Za-z0-9-]*) ;; *) [ -f "$SESSIONS/$id" ] && read -r cpid _ <"$SESSIONS/$id"; rm -f "$SESSIONS/$id" ;; esac
+  [ -n "$id" ] || id=$(hook_field conversationId "$in")
+  case "$id" in
+    ""|*[!A-Za-z0-9-]*) ;;
+    *)
+      if [ -f "$SESSIONS/$id" ]; then
+        read -r apid _ <"$SESSIONS/$id"
+        rm -f "$SESSIONS/$id"
+      fi
+      ;;
+  esac
   [ "$(hook_field reason "$in")" = clear ] && return 0   # /clear abre otra sesión en el mismo proceso
   mkdir -p "$STATE_DIR"
-  nohup "$0" _reap "${cpid:-$(claude_pid || true)}" >>"$STATE_DIR/reap.log" 2>&1 </dev/null &
+  if [ -z "$apid" ]; then
+    read -r apid _ <<< "$(agent_pid || true)"
+  fi
+  nohup "$0" _reap "${apid:-}" >>"$STATE_DIR/reap.log" 2>&1 </dev/null &
   disown $! 2>/dev/null || true
 }
 
 # Tras cerrarse una sesión: espera a que su proceso salga y, si no queda ninguna sesión ni ningún
-# proceso `claude`, cierra todas las instancias y borra todos los perfiles.
+# proceso `claude` o `agy`, cierra todas las instancias y borra todos los perfiles.
 reap() {
   local ending="${1:-}" i
   if [ -n "$ending" ]; then
@@ -588,6 +652,8 @@ reap() {
   sleep "$REAP_GRACE"
   [ -z "$(live_sessions)" ] || return 0
   pgrep -x claude >/dev/null && return 0
+  pgrep -x agy >/dev/null && return 0
+  pgrep -f "agy " >/dev/null && return 0
   echo "$(date '+%F %T') última sesión cerrada: stop --all + clean"
   stop --all
   clean
@@ -707,7 +773,7 @@ case "${1:-status}" in
   log)    show_log "${2:-40}" ;;
   clean)  clean "${2:-}" ;;
   ports)  shift; ports_cmd "$@" ;;
-  sessions) live_sessions | awk '{id=$1; pid=$2; $1=$2=""; sub(/^  /, ""); print "  " substr(id,1,8) " · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
+  sessions) live_sessions | awk '{id=$1; pid=$2; agent=$3; $1=$2=$3=""; sub(/^[[:space:]]+/, ""); print "  " substr(id,1,8) " · [" agent "] · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
   mcp)    shift; mcp "$@" ;;
   mcp-serve) shift; mcp_serve "$@" ;;
   session-start) session_start ;;

@@ -103,7 +103,7 @@ def test_menu_vacio(mb):
     items = mb.menu_model(state())
     t = titles(items)
     assert "browser-handler parado (puerto 9222)" in t
-    assert "Sin sesiones de Claude Code" in t
+    assert "Sin sesiones de agentes" in t
     assert "Sin perfiles guardados" in t
     start = find(items, "Iniciar")
     assert [(x["title"], x["action"], x["arg"]) for x in start["sub"]] == [
@@ -162,12 +162,25 @@ def test_menu_sesiones_y_perfiles(mb):
               profiles=[{"name": "chrome", "kb": 2048}, {"name": "chrome.admin", "kb": 1024}])
     items = mb.menu_model(s)
     t = titles(items)
-    assert "Sesiones de Claude Code: 1" in t and "   proj · pid 42" in t
+    assert "Sesiones de agentes: 1 (1 claude)" in t and "   [claude] proj · pid 42" in t
     assert "Perfiles guardados: 2 · 3 MB" in t
     clean = find(items, "Limpiar perfiles")
     assert [(x["title"], x["arg"]) for x in clean["sub"]] == [
         ("Confirmar: borrar todos (cierra el navegador)", None),
         ("Solo chrome", "chrome"), ("Solo chrome.admin", "chrome.admin")]
+
+
+def test_menu_sesiones_multiples_agentes(mb):
+    s = state(instances=[inst("chrome", 9222)],
+              sessions=[{"id": "c1", "pid": 42, "agent": "claude", "cwd": "/tmp/proj1"},
+                        {"id": "a1", "pid": 43, "agent": "agy", "cwd": "/tmp/proj2"},
+                        {"id": "a2", "pid": 44, "agent": "agy", "cwd": "/tmp/proj3"}])
+    items = mb.menu_model(s)
+    t = titles(items)
+    assert "Sesiones de agentes: 3 (1 claude · 2 agy)" in t
+    assert "   [claude] proj1 · pid 42" in t
+    assert "   [agy] proj2 · pid 43" in t
+    assert "   [agy] proj3 · pid 44" in t
 
 
 def test_menu_ver_acciones_y_log(mb, state_dir):

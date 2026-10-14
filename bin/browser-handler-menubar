@@ -115,9 +115,25 @@ def menu_model(s, busy=False):
             m.append(item(f"   {mark}{o['name']} · pid {o['pid']} · {o['addr']}"))
     m.append(SEP)
     sessions = s.get("sessions", [])
-    m.append(item(f"Sesiones de Claude Code: {len(sessions)}" if sessions else "Sin sesiones de Claude Code"))
-    for x in sessions:
-        m.append(item(f"   {Path(x['cwd']).name or x['cwd']} · pid {x['pid']}"))
+    if sessions:
+        counts = {}
+        for x in sessions:
+            agent = x.get("agent") or "claude"
+            counts[agent] = counts.get(agent, 0) + 1
+        parts = []
+        for k in ("claude", "agy"):
+            if k in counts:
+                parts.append(f"{counts[k]} {k}")
+        for k, v in counts.items():
+            if k not in ("claude", "agy"):
+                parts.append(f"{v} {k}")
+        detail = f" ({' · '.join(parts)})" if parts else ""
+        m.append(item(f"Sesiones de agentes: {len(sessions)}{detail}"))
+        for x in sessions:
+            agent = x.get("agent") or "claude"
+            m.append(item(f"   [{agent}] {Path(x['cwd']).name or x['cwd']} · pid {x['pid']}"))
+    else:
+        m.append(item("Sin sesiones de agentes"))
     profiles = s.get("profiles", [])
     if profiles:
         total = sum(p["kb"] for p in profiles) // 1024

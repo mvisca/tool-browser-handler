@@ -278,3 +278,39 @@ def test_mcp_por_defecto(cli):
     prefix = "mcp add-json -s local browser-handler "
     assert len(add) == 1 and add[0].startswith(prefix)
     assert json.loads(add[0][len(prefix):]) == {"command": str(CLI), "args": ["mcp-serve"]}
+
+
+def test_sessions_cli(cli):
+    sess_dir = cli.state / "sessions"
+    sess_dir.mkdir(parents=True, exist_ok=True)
+    my_pid = os.getpid()
+
+    # Sesión Claude y sesión Antigravity
+    (sess_dir / "claude-test-id").write_text(f"{my_pid} claude {cli.project}\n")
+    (sess_dir / "agy-test-id").write_text(f"{my_pid} agy {cli.home}\n")
+    # Sesión muerta
+    (sess_dir / "dead-test-id").write_text(f"9999999 claude {cli.project}\n")
+
+    # status texto
+    txt = cli.run("status").stdout
+    assert "sesiones de agentes: 2 (1 claude · 1 agy)" in txt
+
+    # status JSON
+    r = cli.run("status", "--json")
+    data = json.loads(r.stdout)
+    sessions = {s["id"]: s for s in data["sessions"]}
+    assert "claude-test-id" in sessions
+    assert "agy-test-id" in sessions
+    assert "dead-test-id" not in sessions
+    assert sessions["claude-test-id"]["agent"] == "claude"
+    assert sessions["claude-test-id"]["pid"] == my_pid
+    assert sessions["claude-test-id"]["cwd"] == str(cli.project)
+    assert sessions["agy-test-id"]["agent"] == "agy"
+    assert sessions["agy-test-id"]["pid"] == my_pid
+    assert sessions["agy-test-id"]["cwd"] == str(cli.home)
+
+    # Subcomando sessions
+    out_sess = cli.run("sessions").stdout
+    assert f"claude-t · [claude] · pid {my_pid} · {cli.project}" in out_sess
+    assert f"agy-test · [agy] · pid {my_pid} · {cli.home}" in out_sess
+
