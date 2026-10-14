@@ -185,9 +185,8 @@ if objc is not None:
 
     def styled_info_title(title):
         """Aplica color y jerarquía visual a filas informativas para evitar el gris ilegible de macOS."""
-        size = NSFont.menuFontSize() or 13.0
-        reg = NSFont.menuFontOfSize_(size)
-        bold = NSFont.boldSystemFontOfSize_(size)
+        reg = NSFont.menuFontOfSize_(0.0)
+        bold = NSFont.boldSystemFontOfSize_(reg.pointSize() if reg else 13.0)
         label = NSColor.labelColor()
         secondary = NSColor.secondaryLabelColor()
         cyan = NSColor.systemCyanColor()
