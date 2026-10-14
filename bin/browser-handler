@@ -601,14 +601,20 @@ live_sessions() {
 }
 
 session_start() {
-  local in id pid_type apid atype cwd
+  local in id is_agy=0 pid_type apid atype cwd
   in=$(cat)
   # Claude Code usa session_id y cwd; Antigravity usa conversationId y workspacePaths
   id=$(hook_field session_id "$in")
-  [ -n "$id" ] || id=$(hook_field conversationId "$in")
-  case "$id" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
+  if [ -z "$id" ]; then
+    id=$(hook_field conversationId "$in")
+    [ -n "$id" ] && is_agy=1
+  fi
+  case "$id" in ""|*[!A-Za-z0-9-]*) [ $is_agy = 1 ] && echo '{}'; return 0 ;; esac
 
-  pid_type=$(agent_pid) || return 0
+  if ! pid_type=$(agent_pid); then
+    [ $is_agy = 1 ] && echo '{}'
+    return 0
+  fi
   read -r apid atype <<< "$pid_type"
 
   cwd=$(hook_field cwd "$in")
@@ -616,14 +622,21 @@ session_start() {
   [ -n "$cwd" ] || cwd="$PWD"
 
   mkdir -p "$SESSIONS"
+  rm -f "$SESSIONS/agy-$apid"
   echo "$apid $atype $cwd" >"$SESSIONS/$id"
+  [ $is_agy = 1 ] && echo '{}'
+  return 0
 }
 
 session_end() {
   local in id apid=""
   in=$(cat)
+  # Ignorar hook Stop de Antigravity (se dispara en cada fin de turno, no al cerrar el proceso)
+  if [ -n "$(hook_field conversationId "$in")" ]; then
+    echo '{}'
+    return 0
+  fi
   id=$(hook_field session_id "$in")
-  [ -n "$id" ] || id=$(hook_field conversationId "$in")
   case "$id" in
     ""|*[!A-Za-z0-9-]*) ;;
     *)
@@ -749,6 +762,14 @@ mcp_serve() {
   ports_file
   port=$(port_entry "$name")
   [ -n "$port" ] || die "$name no tiene puerto en el registro ($PORTS_FILE): browser-handler ports add $name <puerto>"
+  local pid_type apid atype
+  if pid_type=$(agent_pid 2>/dev/null); then
+    read -r apid atype <<< "$pid_type"
+    if [ "$atype" = "agy" ]; then
+      mkdir -p "$SESSIONS"
+      grep -ql "^$apid " "$SESSIONS"/* 2>/dev/null || echo "$apid agy $PWD" >"$SESSIONS/agy-$apid"
+    fi
+  fi
   # Sin esperar: chrome-devtools-mcp conecta al primer uso de una tool
   if [ -z "$(instance_line "$name")" ]; then
     b=$(inst_browser "$name"); prof=$(inst_profile "$name")

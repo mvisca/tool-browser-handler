@@ -18,9 +18,11 @@ from pathlib import Path
 
 try:
     import objc
-    from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSImage, NSMenu,
+    from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSColor, NSFont,
+                        NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu,
                         NSMenuItem, NSStatusBar, NSVariableStatusItemLength, NSWorkspace)
-    from Foundation import NSObject, NSRunLoop, NSRunLoopCommonModes, NSTimer, NSURL
+    from Foundation import (NSMutableAttributedString, NSObject, NSRunLoop, NSRunLoopCommonModes,
+                            NSTimer, NSURL)
 except ImportError:
     objc = None
 
@@ -181,6 +183,47 @@ if objc is not None:
         if path and Path(path).exists():
             NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
 
+    def styled_info_title(title):
+        """Aplica color y jerarquía visual a filas informativas para evitar el gris ilegible de macOS."""
+        size = NSFont.menuFontSize() or 13.0
+        reg = NSFont.menuFontOfSize_(size)
+        bold = NSFont.boldSystemFontOfSize_(size)
+        label = NSColor.labelColor()
+        secondary = NSColor.secondaryLabelColor()
+        cyan = NSColor.systemCyanColor()
+        orange = NSColor.systemOrangeColor()
+        red = NSColor.systemRedColor()
+
+        def attr(font, color):
+            return {NSFontAttributeName: font, NSForegroundColorAttributeName: color}
+
+        if "EXPUESTO" in title:
+            return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, red))
+        if title.startswith("PAUSA:") or "esperando aprobación:" in title:
+            return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, orange))
+        if title.startswith("   ["):
+            s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(reg, label))
+            end_tag = title.find("]") + 1
+            tag_color = cyan if "[agy]" in title else orange
+            s.addAttributes_range_(attr(bold, tag_color), (3, end_tag - 3))
+            sep = title.rfind(" · ")
+            if sep != -1:
+                s.addAttributes_range_(attr(reg, secondary), (sep, len(title) - sep))
+            return s
+        if title.startswith("   "):
+            s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(reg, label))
+            sep = title.find(" · ")
+            if sep != -1:
+                s.addAttributes_range_(attr(reg, secondary), (sep, len(title) - sep))
+            return s
+        if title.startswith(("Sesiones de agentes:", "Perfiles guardados:", "Otros con puerto")):
+            s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, label))
+            paren = title.find(" (")
+            if paren != -1:
+                s.addAttributes_range_(attr(reg, secondary), (paren, len(title) - paren))
+            return s
+        return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(reg, secondary))
+
     class Bar(NSObject):
         def init(self):
             self = objc.super(Bar, self).init()
@@ -259,6 +302,8 @@ if objc is not None:
                     self.fill(sub, x["sub"])
                     it.setSubmenu_(sub)
                 it.setEnabled_(x["enabled"])
+                if not x["action"] and not x["sub"]:
+                    it.setAttributedTitle_(styled_info_title(x["title"]))
                 menu.addItem_(it)
 
         @objc.python_method
