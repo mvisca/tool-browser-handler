@@ -10,18 +10,6 @@ CLI = REPO / "bin" / "browser-handler"
 
 
 class McpEnv(Env):
-    def __init__(self, tmp_path):
-        super().__init__(tmp_path)
-        # npx falso: registra argv y sale 0 sin escribir nada en stdout
-        self.npx_log = tmp_path / "npx.log"
-        npx = tmp_path / "bin" / "npx"
-        npx.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\nexit 0\n')
-        npx.chmod(0o755)
-        self.env["FAKE_NPX_LOG"] = str(self.npx_log)
-
-    def npx_calls(self):
-        return self.npx_log.read_text().splitlines() if self.npx_log.exists() else []
-
     def wait_instance(self, name, timeout=15):
         end = time.time() + timeout
         while time.time() < end:
@@ -53,18 +41,75 @@ def cli(tmp_path):
     e.cleanup()
 
 
-def url(port):
-    return f"-y chrome-devtools-mcp@latest --browserUrl http://127.0.0.1:{port}"
+def url(port, version="1.11.0"):
+    return f"-y chrome-devtools-mcp@{version} --browserUrl http://127.0.0.1:{port}"
 
 
 def test_arranca_en_segundo_plano_y_exec_npx(cli):
+    # Sin agente identificable: instancia por defecto, anotado en el log
     r = cli.run("mcp-serve")
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
     assert cli.npx_calls() == [url(cli.base)]
     inst = cli.wait_instance("chrome")
     assert inst is not None and inst["port"] == cli.base
-    assert (cli.state / "chrome.mcp-serve.log").exists()
+    assert "no se identificó el agente" in (cli.state / "chrome.mcp-serve.log").read_text()
+
+
+def test_version_sobreescribible(cli):
+    cli.env["BROWSER_HANDLER_MCP_VERSION"] = "9.9.9"
+    cli.run("start", check=True)
+    assert cli.run("mcp-serve").returncode == 0
+    assert cli.npx_calls() == [url(cli.base, "9.9.9")]
+
+
+def test_sesion_instancia_propia(cli):
+    p, rc, err = cli.agent()
+    assert rc == 0, err
+    name = f"chrome.s{p.pid}"
+    calls = cli.npx_calls()
+    assert len(calls) == 1
+    port = int(calls[0].rsplit(":", 1)[1])
+    assert cli.base + 3 <= port <= cli.base + 9
+    assert calls == [url(port)]
+    inst = cli.wait_instance(name)
+    assert inst is not None and inst["port"] == port
+    assert inst["profile_dir"] == str(cli.data / name)
+    assert "chrome" not in cli.instances()
+
+
+def test_dos_sesiones_instancias_distintas(cli):
+    a, rc, err = cli.agent()
+    assert rc == 0, err
+    b, rc, err = cli.agent()
+    assert rc == 0, err
+    ia = cli.wait_instance(f"chrome.s{a.pid}")
+    ib = cli.wait_instance(f"chrome.s{b.pid}")
+    assert ia and ib and ia["port"] != ib["port"]
+    assert [int(c.rsplit(":", 1)[1]) for c in cli.npx_calls()] == [ia["port"], ib["port"]]
+
+
+def test_sesion_sin_puertos(cli):
+    for i in range(7):
+        cli.run("ports", "add", f"chrome.p{i}", str(cli.base + 3 + i), check=True)
+    p, rc, err = cli.agent()
+    assert rc != 0
+    used = " ".join(f"chrome.p{i}:{cli.base + 3 + i}" for i in range(7))
+    msg = (f"browser-handler: no quedan puertos para la sesión {p.pid} ({cli.base + 3}-{cli.base + 9} "
+           f"en uso: {used}); cerrar sesiones o liberar con browser-handler ports rm")
+    assert msg in err
+    assert msg in (cli.state / f"chrome.s{p.pid}.mcp-serve.log").read_text()
+    assert cli.npx_calls() == []
+    assert f"chrome.s{p.pid}" not in cli.port_entries()
+
+
+def test_sesion_con_instance_explicita(cli):
+    cli.run("ports", "add", "chrome.admin", str(cli.base + 4), check=True)
+    p, rc, err = cli.agent("--instance", "chrome.admin")
+    assert rc == 0, err
+    assert cli.npx_calls() == [url(cli.base + 4)]
+    assert cli.wait_instance("chrome.admin") is not None
+    assert f"chrome.s{p.pid}" not in cli.port_entries()
 
 
 def test_instancia_con_perfil(cli):
@@ -85,7 +130,7 @@ def test_ya_corriendo_no_arranca_otra(cli):
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
     assert cli.npx_calls() == [url(cli.base)]
-    assert not (cli.state / "chrome.mcp-serve.log").exists()
+    assert "activo" not in (cli.state / "chrome.mcp-serve.log").read_text()
     time.sleep(0.5)
     assert cli.instances()["chrome"]["pid"] == pid
 

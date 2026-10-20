@@ -4,6 +4,7 @@ import os
 import signal
 import socket
 import subprocess
+import time
 
 import aiohttp
 import pytest
@@ -49,6 +50,19 @@ class Env:
         claude = bindir / "claude"
         claude.write_text('#!/bin/bash\necho "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n')
         claude.chmod(0o755)
+        # npx falso: registra argv y sale 0 sin escribir nada en stdout
+        self.npx_log = tmp_path / "npx.log"
+        npx = bindir / "npx"
+        npx.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\nexit 0\n')
+        npx.chmod(0o755)
+        # Agente falso: se declara agente (BROWSER_HANDLER_TEST_AGENT=$$), lanza mcp-serve y queda vivo
+        self.agent_bin = bindir / "agente-falso"
+        self.agent_bin.write_text(
+            '#!/bin/bash\nexport BROWSER_HANDLER_TEST_AGENT=$$\n'
+            '"$FAKE_CLI" mcp-serve $FAKE_ARGS 2>"$FAKE_OUT.err"\necho $? >"$FAKE_OUT.rc"\nexec sleep 600\n')
+        self.agent_bin.chmod(0o755)
+        self.agents = []
+        self.tmp = tmp_path
         self.project = tmp_path / "project"
         self.project.mkdir()
         # Aislamiento total: HOME, estado y datos temporales; navegador, aprobador y claude falsos
@@ -63,13 +77,17 @@ class Env:
             "FAKE_ANSWER": "N",
             "FAKE_CLAUDE_LOG": str(self.claude_log),
             "BROWSER_HANDLER_NO_PROC_SCAN": "1",
+            "FAKE_NPX_LOG": str(self.npx_log),
+            # Sin agente identificable salvo el agente falso (no sube hasta el claude real)
+            "BROWSER_HANDLER_TEST_AGENT": "",
         }
         self.base = free_base()
         self.env["BROWSER_HANDLER_PORT_BASE"] = str(self.base)
         self.seen_pids = set()
 
-    def run(self, *args, check=False):
-        r = subprocess.run([str(CLI), *args], env=self.env, capture_output=True, text=True, timeout=60)
+    def run(self, *args, check=False, input=None):
+        r = subprocess.run([str(CLI), *args], env=self.env, capture_output=True, text=True, timeout=60,
+                           input=input)
         self.note_pids()
         if check:
             assert r.returncode == 0, r.stdout + r.stderr
@@ -83,16 +101,56 @@ class Env:
                 out[f.stem] = json.loads(f.read_text())
         return out
 
+    def npx_calls(self):
+        return self.npx_log.read_text().splitlines() if self.npx_log.exists() else []
+
+    def agent(self, *args):
+        """Lanza un agente falso que ejecuta mcp-serve; devuelve (proceso, rc, stderr)."""
+        out = self.tmp / f"agent{len(self.agents)}"
+        env = dict(self.env, FAKE_CLI=str(CLI), FAKE_OUT=str(out), FAKE_ARGS=" ".join(args))
+        p = subprocess.Popen([str(self.agent_bin)], env=env, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.agents.append(p)
+        rc = out.with_suffix(".rc")
+        assert wait_for(lambda: rc.exists() and rc.read_text().strip() != "", 30)
+        return p, int(rc.read_text()), out.with_suffix(".err").read_text()
+
+    def port_entries(self):
+        f = self.state / "ports"
+        if not f.exists():
+            return {}
+        return {l.split()[0]: int(l.split()[1]) for l in f.read_text().splitlines()
+                if l.strip() and not l.startswith("#")}
+
     def note_pids(self):
         for i in self.instances().values():
             self.seen_pids.add(i["pid"])
 
     def cleanup(self):
+        for p in self.agents:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        # El arranque en segundo plano de mcp-serve puede seguir en curso
+        for f in self.state.glob("*.mcp-serve.log"):
+            name = f.name[:-len(".mcp-serve.log")]
+            wait_for(lambda: name in self.instances() or "no arrancó" in f.read_text()
+                     or "ocupado" in f.read_text() or "no quedan" in f.read_text(), 3)
+        self.note_pids()
         self.run("stop", "--all")
         # Solo procesos que arrancó este test (pids leídos del estado aislado) y que siguen siendo el proxy
         for pid in self.seen_pids:
             if proxy_alive(pid):
                 os.kill(pid, signal.SIGKILL)
+
+
+def wait_for(cond, timeout=15):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.1)
+    return False
 
 
 @pytest.fixture
@@ -337,6 +395,7 @@ def test_sessions_filtra_hub_y_deduplica(cli, tmp_path):
 
         env = dict(cli.env)
         env.pop("BROWSER_HANDLER_NO_PROC_SCAN", None)
+        env.pop("BROWSER_HANDLER_TEST_AGENT", None)
         r = subprocess.run([str(CLI), "status", "--json"], env=env, capture_output=True, text=True, timeout=30)
         data = json.loads(r.stdout)
         by_pid = {s["pid"]: s for s in data["sessions"]}
@@ -354,4 +413,58 @@ def test_sessions_filtra_hub_y_deduplica(cli, tmp_path):
             p.terminate()
             p.wait(timeout=5)
 
+
+def session_instance(cli, p):
+    name = f"chrome.s{p.pid}"
+    assert wait_for(lambda: name in cli.instances(), 20), name
+    cli.note_pids()
+    return name
+
+
+def test_session_end_libera_solo_su_instancia(cli):
+    a, rc, err = cli.agent()
+    assert rc == 0, err
+    b, rc, err = cli.agent()
+    assert rc == 0, err
+    na, nb = session_instance(cli, a), session_instance(cli, b)
+    sess = cli.state / "sessions"
+    sess.mkdir(exist_ok=True)
+    (sess / "sess-a").write_text(f"{a.pid} claude {cli.project}\n")
+    (sess / "sess-b").write_text(f"{b.pid} claude {cli.project}\n")
+    pa = cli.instances()[na]["pid"]
+    a.kill()
+    a.wait()
+    cli.run("session-end", input=json.dumps({"session_id": "sess-a", "reason": "other"}), check=True)
+    assert wait_for(lambda: na not in cli.instances() and not (cli.data / na).exists()
+                    and na not in cli.port_entries(), 30)
+    assert not proxy_alive(pa)
+    # La otra sesión sigue viva: conserva instancia, perfil y puerto
+    assert nb in cli.instances()
+    assert (cli.data / nb).is_dir()
+    assert nb in cli.port_entries()
+
+
+def test_status_recoge_huerfanas(cli):
+    a, rc, err = cli.agent()
+    assert rc == 0, err
+    na = session_instance(cli, a)
+    pa = cli.instances()[na]["pid"]
+    assert na in cli.port_entries()
+    a.kill()
+    a.wait()
+    r = cli.run("status", "--json")
+    d = json.loads(r.stdout)
+    assert d["instances"] == []
+    assert na not in cli.instances()
+    assert not (cli.data / na).exists()
+    assert na not in cli.port_entries()
+    assert not proxy_alive(pa)
+
+
+def test_status_recoge_perfil_y_puerto_sin_instancia(cli):
+    (cli.data / "chrome.s999999").mkdir()
+    cli.run("ports", "add", "chrome.s999999", str(cli.base + 5), check=True)
+    cli.run("status")
+    assert not (cli.data / "chrome.s999999").exists()
+    assert "chrome.s999999" not in cli.port_entries()
 
