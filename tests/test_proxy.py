@@ -326,6 +326,56 @@ async def test_eventos_por_session_id(make_proxy):
         await b.close()
 
 
+async def test_attached_to_target_va_al_cliente_que_creo_el_target(make_proxy):
+    # B activa auto-attach y luego A crea la pestaña: la sesión es de A, no del último que adjuntó
+    p = make_proxy(whitelist_extra=["Test.*", "Target.createTarget"])
+    a, b = await connect(p), await connect(p)
+    try:
+        await a.call(1, "Target.setAutoAttach", {"autoAttach": True, "flatten": True, "waitForDebuggerOnStart": False})
+        await b.call(1, "Target.setAutoAttach", {"autoAttach": True, "flatten": True, "waitForDebuggerOnStart": False})
+        r = await a.call(2, "Target.createTarget", {"url": "about:blank"})
+        tid = r["result"]["targetId"]
+        att = [e for e in a.events if e.get("method") == "Target.attachedToTarget"]
+        if not att:
+            att = [await a.recv_until(lambda d: d.get("method") == "Target.attachedToTarget", timeout=3)]
+        assert att[0]["params"]["targetInfo"]["targetId"] == tid
+        sid = att[0]["params"]["sessionId"]
+
+        await b.call(2, "Test.emit", {"method": "Page.loadEventFired", "sessionId": sid})
+        ev = await a.recv_until(lambda d: d.get("method") == "Page.loadEventFired", timeout=3)
+        assert ev["sessionId"] == sid
+        r = await a.call(3, "Runtime.enable", sessionId=sid)
+        assert r["sessionId"] == sid
+
+        await a.call(4, "DOM.getDocument")
+        await b.call(3, "DOM.getDocument")
+        assert not [e for e in b.events if e.get("method") in ("Target.attachedToTarget", "Page.loadEventFired")]
+    finally:
+        await a.close()
+        await b.close()
+
+
+async def test_target_cerrado_libera_asociacion(make_proxy):
+    # Tras cerrar el target creado por A, un attachedToTarget con ese targetId vuelve a la regla actual
+    p = make_proxy(whitelist_extra=["Test.*", "Target.createTarget", "Target.closeTarget"])
+    a, b = await connect(p), await connect(p)
+    try:
+        r = await a.call(1, "Target.createTarget", {"url": "about:blank"})
+        tid = r["result"]["targetId"]
+        await a.call(2, "Target.closeTarget", {"targetId": tid})
+        await b.call(1, "Target.setAutoAttach", {"autoAttach": True, "flatten": True})
+        await a.call(3, "Test.emit", {"method": "Target.attachedToTarget",
+                                      "params": {"sessionId": "S-X", "targetInfo": {"targetId": tid}}})
+        await b.recv_until(lambda d: d.get("method") == "Target.attachedToTarget", timeout=3)
+        await a.call(4, "Test.emit", {"method": "Page.loadEventFired", "sessionId": "S-X"})
+        await b.recv_until(lambda d: d.get("method") == "Page.loadEventFired", timeout=3)
+        await a.call(5, "DOM.getDocument")
+        assert not [e for e in a.events if e.get("method") == "Page.loadEventFired"]
+    finally:
+        await a.close()
+        await b.close()
+
+
 async def test_respuesta_con_session_id_vuelve_al_cliente(make_proxy):
     p = make_proxy()
     c = await connect(p)

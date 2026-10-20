@@ -7,6 +7,8 @@ import sys
 
 IN_FD, OUT_FD = 3, 4
 attach_count = 0
+target_count = 0
+auto_attach = False
 
 
 def send(msg):
@@ -17,7 +19,7 @@ def send(msg):
 
 
 def handle(cmd):
-    global attach_count
+    global attach_count, target_count, auto_attach
     method = cmd.get("method")
     params = cmd.get("params") or {}
     result = {"echo": method, "params": params}
@@ -32,6 +34,21 @@ def handle(cmd):
         send({"method": "Target.attachedToTarget",
               "params": {"sessionId": sid,
                          "targetInfo": {"targetId": params.get("targetId"), "type": "page"}}})
+    elif method == "Target.setAutoAttach":
+        auto_attach = bool(params.get("autoAttach"))
+    elif method == "Target.createTarget":
+        # Como Chrome con auto-attach: attachedToTarget llega antes que la respuesta
+        target_count += 1
+        tid = "NT-%d" % target_count
+        result = {"targetId": tid}
+        if auto_attach:
+            attach_count += 1
+            send({"method": "Target.attachedToTarget",
+                  "params": {"sessionId": "S-%d" % attach_count, "waitingForDebugger": False,
+                             "targetInfo": {"targetId": tid, "type": "page", "url": params.get("url", "")}}})
+    elif method == "Target.closeTarget":
+        send({"method": "Target.targetDestroyed", "params": {"targetId": params.get("targetId")}})
+        result = {"success": True}
     elif method == "Target.getTargets":
         result = {"targetInfos": [{"targetId": "T1", "type": "page",
                                    "title": "Fake", "url": "about:blank"}]}

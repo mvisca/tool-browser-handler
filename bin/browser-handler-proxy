@@ -105,6 +105,10 @@ class Proxy:
         self.sessions = {}  # sessionId -> Client
         self.last_by_session = {}  # sessionId padre -> último Client que mandó comando por ella
         self.last_attacher = None
+        self.target_owner = {}  # targetId -> Client que lo creó con Target.createTarget
+        # attachedToTarget (y eventos de su sesión) retenidos hasta saber quién creó el target
+        self.parked = []
+        self.parked_sids = set()
         self.proc = None
         self.ready = asyncio.Event()
         self.stop = asyncio.Event()
@@ -207,19 +211,51 @@ class Proxy:
                 sid = (msg.get("result") or {}).get("sessionId")
                 if sid:
                     self.sessions[sid] = client
+            elif method == "Target.createTarget":
+                tid = (msg.get("result") or {}).get("targetId")
+                if tid and not client.closed:
+                    self.target_owner[tid] = client
+                # Lo retenido sale antes que la respuesta: el cliente lo ve en el orden del navegador
+                self.release_parked()
             msg["id"] = orig_id
             client.send(msg)
             return
+        self.route_event(msg)
 
+    def creating_target(self):
+        return any(isinstance(o, tuple) and o[2] == "Target.createTarget" for o in self.inflight.values())
+
+    def release_parked(self):
+        parked, self.parked, self.parked_sids = self.parked, [], set()
+        for m in parked:
+            self.route_event(m)
+
+    def route_event(self, msg):
         method = msg.get("method")
         params = msg.get("params") or {}
+        sid = msg.get("sessionId")
+        if sid in self.parked_sids or params.get("sessionId") in self.parked_sids:
+            self.parked.append(msg)
+            return
         if method == "Target.attachedToTarget" and params.get("sessionId"):
+            tid = (params.get("targetInfo") or {}).get("targetId")
+            owner = self.target_owner.get(tid)
+            if owner is None and self.creating_target():
+                # Chrome emite attachedToTarget antes de responder a createTarget. Se retiene hasta
+                # esa respuesta, que llega por el mismo pipe ordenado (o se libera si el cliente cae).
+                self.parked.append(msg)
+                self.parked_sids.add(params["sessionId"])
+                return
+            if owner is not None:
+                # Target creado por un cliente: el aviso es solo suyo
+                self.sessions[params["sessionId"]] = owner
+                owner.send(msg)
+                return
             parent = msg.get("sessionId")
             owner = self.last_by_session.get(parent) if parent else self.last_attacher
             if owner is not None:
                 self.sessions[params["sessionId"]] = owner
 
-        sid = msg.get("sessionId")
         owner = self.sessions.get(sid) if sid else None
         if owner is not None:
             owner.send(msg)
@@ -230,6 +266,8 @@ class Proxy:
         if method == "Target.detachedFromTarget" and params.get("sessionId"):
             self.sessions.pop(params["sessionId"], None)
             self.last_by_session.pop(params["sessionId"], None)
+        if method in ("Target.targetDestroyed", "Target.detachedFromTarget") and params.get("targetId"):
+            self.target_owner.pop(params["targetId"], None)
 
     # --- Clientes → navegador ---
 
@@ -288,12 +326,14 @@ class Proxy:
         for pid, owner in list(self.inflight.items()):
             if isinstance(owner, tuple) and owner[0] is client:
                 del self.inflight[pid]
-        for d in (self.sessions, self.last_by_session):
+        for d in (self.sessions, self.last_by_session, self.target_owner):
             for k, v in list(d.items()):
                 if v is client:
                     del d[k]
         if self.last_attacher is client:
             self.last_attacher = None
+        if self.parked and not self.creating_target():
+            self.release_parked()
         client.out.put_nowait(None)
 
     # --- HTTP ---
