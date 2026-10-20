@@ -27,6 +27,10 @@
 #                                   una instancia efímera por sesión de agente: <navegador>.s<pid del agente>
 #                                   (puerto libre de 9225-9231, liberado al cerrar la sesión; si no se identifica
 #                                   el agente, la instancia por defecto)
+#   browser-handler doctor [--instance NOMBRE]   diagnóstico de solo lectura: una línea OK/FALLA/AVISO por
+#                                   comprobación (navegador, npx, proxy, /json/version, pausa, pendientes,
+#                                   MCP del cwd, icono) y qué hacer en cada FALLA. Sin --instance, la de la
+#                                   sesión que lo invoca si está en marcha, si no la por defecto. Sale 1 si hay FALLA
 #   browser-handler -h | --help         esta ayuda
 # Hooks de Claude Code (leen el JSON del hook por stdin):
 #   browser-handler session-start       registra la sesión
@@ -39,7 +43,8 @@
 #   BROWSER_HANDLER_STATE_DIR (~/.local/state/browser-handler), BROWSER_HANDLER_DATA_DIR (~/.local/share/browser-handler),
 #   BROWSER_HANDLER_MCP_VERSION (versión de chrome-devtools-mcp, 1.11.0),
 #   BROWSER_HANDLER_PORT_BASE (solo tests: desplaza el rango 9222-9231),
-#   BROWSER_HANDLER_TEST_AGENT (solo tests: el único pid que cuenta como agente).
+#   BROWSER_HANDLER_TEST_AGENT (solo tests: el único pid que cuenta como agente),
+#   BROWSER_HANDLER_CLAUDE_JSON (~/.claude.json; lo lee doctor).
 set -euo pipefail
 PORT_BASE="${BROWSER_HANDLER_PORT_BASE:-9222}"
 case "$PORT_BASE" in ""|*[!0-9]*) echo "browser-handler: BROWSER_HANDLER_PORT_BASE inválido" >&2; exit 1 ;; esac
@@ -66,6 +71,9 @@ SESSION_RE='^(chrome|brave|chromium)\.s[0-9]+$'   # instancia efímera de una se
 CDM_VERSION="${BROWSER_HANDLER_MCP_VERSION:-1.11.0}"
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 PY="$REPO/.venv/bin/python"
+MENUBAR_LABEL="io.github.mvisca.browser-handler-menubar"   # el de install.sh
+READ_ONLY=""                     # doctor: instances() no borra ficheros huérfanos
+CLAUDE_JSON="${BROWSER_HANDLER_CLAUDE_JSON:-$HOME/.claude.json}"
 
 say() { echo "browser-handler: $*"; }
 die() { echo "browser-handler: $*" >&2; exit 1; }
@@ -111,7 +119,7 @@ instances() {
     elif [ -n "$pid" ] && ps -p "$pid" -ww -o command= 2>/dev/null \
         | grep -F -- "browser-handler-proxy" | grep -qF -- "--instance $name "; then
       echo "$name $(jnum "$f" port) $pid $(jnum "$f" browser_pid)"
-    else
+    elif [ -z "$READ_ONLY" ]; then
       rm -f "$f"
     fi
   done
@@ -916,6 +924,147 @@ mcp_serve() {
   exec npx -y "chrome-devtools-mcp@$CDM_VERSION" --browserUrl "http://127.0.0.1:$port"
 }
 
+# Diagnóstico de solo lectura de una instancia: no escribe estado ni arranca, para o recoge nada.
+doctor() {
+  local inst="" name b prof bin port line pid_type apid fails=0 ver st pend m since stale py launch mcp
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --instance) [ $# -ge 2 ] || die "falta el nombre de instancia"; inst="$2"; shift 2 ;;
+      --instance=*) inst="${1#--instance=}"; shift ;;
+      *) die "uso: browser-handler doctor [--instance NOMBRE]" ;;
+    esac
+  done
+  READ_ONLY=1
+  if [ -n "$inst" ]; then
+    printf '%s' "$inst" | grep -Eq "$INST_RE" || die "instancia inválida: $inst"
+    name="$inst"
+  else
+    name="$(default_browser || echo chrome)"
+    if pid_type=$(agent_pid); then
+      read -r apid _ <<< "$pid_type"
+      [ -z "$(instance_line "$name.s$apid")" ] || name="$name.s$apid"
+    fi
+  fi
+  b=$(inst_browser "$name"); prof=$(inst_profile "$name")
+  ok()    { echo "OK    $*"; }
+  fail()  { echo "FALLA $*"; fails=1; }
+  warn()  { echo "AVISO $*"; }
+  py="$PY"; [ -x "$py" ] || py=/usr/bin/python3
+
+  line=$(instance_line "$name")
+  port=$(echo "$line" | awk '{print $2}')
+  [ -n "$port" ] || port=$(port_entry "$name")
+  echo "browser-handler doctor · instancia $name · puerto ${port:-sin asignar}"
+
+  bin="${BROWSER_HANDLER_BIN:-$(bin_of "$b" || true)}"
+  if [ -n "$bin" ] && [ -x "$bin" ]; then ok "navegador $b instalado"
+  else fail "navegador $b no instalado → instalarlo o elegir otro con browser-handler use <navegador>"; fi
+
+  if command -v npx >/dev/null; then ok "npx disponible"
+  else fail "falta npx → instalar Node (el servidor MCP lo necesita)"; fi
+
+  if [ -n "$line" ]; then
+    ok "proxy vivo (pid $(echo "$line" | awk '{print $3}'))"
+    ver=$(curl -sf --max-time 2 "http://127.0.0.1:$port/json/version" | sed -n 's/.*"Browser": *"\([^"]*\)".*/\1/p' || true)
+    if [ -n "$ver" ]; then ok "/json/version responde ($ver)"
+    else fail "/json/version no responde en 2 s → instancia atascada: browser-handler stop $name y reabrir la sesión"; fi
+  else
+    fail "proxy de $name caído → browser-handler start $b$([ "$prof" = default ] || echo " --profile $prof") o reabrir la sesión"
+  fi
+
+  if [ -f "$PAUSED" ]; then fail "pausa activa → el humano tiene el control: esperar a browser-handler resume"
+  else ok "sin pausa"; fi
+
+  pend=""
+  if [ -n "$line" ]; then
+    st=$(curl -sf --max-time 2 "http://127.0.0.1:$port/_browser-handler/state" || true)
+    pend=$(printf '%s' "$st" | "$py" -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.exit(0)
+for p in d.get("pending", []):
+    print(p.get("method", "?"), p.get("since", "?"))' 2>/dev/null || true)
+    if [ -n "$pend" ]; then
+      while read -r m since; do
+        fail "aprobación pendiente: $m (desde $since) → responder el diálogo de aprobación"
+      done <<< "$pend"
+    else
+      ok "sin aprobaciones pendientes"
+    fi
+  fi
+
+  # requested sin decisión posterior del mismo cliente y método (las pendientes ya salieron arriba)
+  if [ -f "$ACTIONS" ]; then
+    stale=$(tail -n 500 "$ACTIONS" | "$py" -c '
+import json, sys
+inst, pending = sys.argv[1], set(sys.argv[2].split())
+open_ = []
+for line in sys.stdin:
+    try:
+        e = json.loads(line)
+    except ValueError:
+        continue
+    if e.get("instance") != inst:
+        continue
+    key = (e.get("client"), e.get("method"))
+    if e.get("decision") == "requested":
+        open_.append((key, e.get("ts", "?")))
+    else:
+        for i, (k, _) in enumerate(open_):
+            if k == key:
+                del open_[i]
+                break
+for (_, m), ts in open_:
+    if m not in pending:
+        print(m, ts)' "$name" "$(echo "$pend" | awk '{print $1}')" 2>/dev/null || true)
+    while read -r m since; do
+      [ -n "$m" ] || continue
+      warn "solicitud sin decisión en el log: $m ($since) → el proxy pudo reiniciarse a medias; reintentar la acción"
+    done <<< "$stale"
+  fi
+
+  # Lee la configuración a mano: `claude mcp get` puede lanzar mcp-serve para comprobar el servidor
+  mcp=$(/usr/bin/python3 - "$CLAUDE_JSON" "$PWD" "$(pwd -P)" <<'PY2' 2>/dev/null || echo ilegible
+import json, sys
+cfg, cwds = sys.argv[1], sys.argv[2:]
+servers, readable = [], True
+try:
+    projects = json.load(open(cfg)).get("projects") or {}
+except (OSError, ValueError, AttributeError):
+    projects, readable = {}, False
+for c in cwds:
+    servers += list((projects.get(c) or {}).get("mcpServers") or {})
+try:
+    servers += list(json.load(open(cwds[0] + "/.mcp.json")).get("mcpServers") or {})
+except (OSError, ValueError, AttributeError):
+    pass
+ours = [s for s in servers if s == "browser-handler" or s.startswith("browser-handler-")]
+if ours:
+    print("ok", "browser-handler" if "browser-handler" in ours else ours[0])
+else:
+    print("no" if readable else "ilegible")
+PY2
+)
+  case "$mcp" in
+    ok\ *) ok "MCP ${mcp#ok } registrado en $PWD" ;;
+    no) fail "MCP browser-handler no registrado en $PWD → browser-handler mcp on y reabrir la sesión" ;;
+    *) warn "no se puede leer $CLAUDE_JSON: no se comprueba el registro del MCP" ;;
+  esac
+
+  if [ "$(uname)" = Darwin ]; then
+    if ! command -v launchctl >/dev/null; then
+      warn "falta launchctl: no se comprueba el icono"
+    elif launch=$(launchctl list "$MENUBAR_LABEL" 2>/dev/null) && printf '%s' "$launch" | grep -q '"PID" *='; then
+      ok "icono en marcha"
+    else
+      fail "icono parado → launchctl kickstart -k gui/$(id -u)/$MENUBAR_LABEL (o reejecutar install.sh)"
+    fi
+  fi
+  return $fails
+}
+
 case "${1:-status}" in
   start)  shift; start "$@" ;;
   stop)   stop "${2:-}" ;;
@@ -932,6 +1081,7 @@ case "${1:-status}" in
   sessions) live_sessions | awk '{id=$1; pid=$2; agent=$3; $1=$2=$3=""; sub(/^[[:space:]]+/, ""); print "  " substr(id,1,8) " · [" agent "] · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
   mcp)    shift; mcp "$@" ;;
   mcp-serve) shift; mcp_serve "$@" ;;
+  doctor) shift; doctor "$@" ;;
   session-start) session_start ;;
   session-end)   session_end ;;
   _reap)  reap "${2:-}" ;;
