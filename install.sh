@@ -168,5 +168,7 @@ EOF
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
 launchctl bootstrap "$DOMAIN" "$PLIST"
+# Relanza el icono para que use el código recién instalado; no falla si el agente no quedó cargado.
+launchctl kickstart -k "$DOMAIN/$LABEL" 2>/dev/null || true
 claude_settings add
 echo "browser-handler: instalado (CLI: $LINK · icono: $LABEL)"

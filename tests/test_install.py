@@ -76,3 +76,27 @@ def test_remove_restaura(settings, home):
     run("add", settings, home)
     run("remove", settings, home)
     assert settings.read_text() == original
+
+
+def test_instalacion_relanza_el_icono(tmp_path, home, settings):
+    # Instalación completa con HOME falso y launchctl/uv/uname falsos en el PATH: nada toca el sistema real.
+    fake = tmp_path / "fakebin"
+    fake.mkdir()
+    log = tmp_path / "launchctl.log"
+    for name, body in (
+        ("launchctl", f'printf "%s\\n" "$*" >> "{log}"\nexit 0'),
+        ("uv", "exit 0"),
+        ("uname", "echo Darwin"),
+    ):
+        p = fake / name
+        p.write_text(f"#!/bin/bash\n{body}\n")
+        p.chmod(0o755)
+    env = dict(os.environ, HOME=str(home), BROWSER_HANDLER_CLAUDE_SETTINGS=str(settings),
+               PATH=f"{fake}:{os.environ['PATH']}")
+    subprocess.run([str(REPO / "install.sh")], env=env, check=True, capture_output=True)
+    calls = log.read_text().splitlines()
+    target = f"gui/{os.getuid()}/io.github.mvisca.browser-handler-menubar"
+    assert f"kickstart -k {target}" in calls
+    # El kickstart va después de cargar el LaunchAgent.
+    boot = next(i for i, c in enumerate(calls) if c.startswith("bootstrap "))
+    assert calls.index(f"kickstart -k {target}") > boot
