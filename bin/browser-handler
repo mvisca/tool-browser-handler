@@ -43,8 +43,9 @@
 #   BROWSER_HANDLER_STATE_DIR (~/.local/state/browser-handler), BROWSER_HANDLER_DATA_DIR (~/.local/share/browser-handler),
 #   BROWSER_HANDLER_MCP_VERSION (versión de chrome-devtools-mcp, 1.11.0),
 #   BROWSER_HANDLER_PORT_BASE (solo tests: desplaza el rango 9222-9231),
-#   BROWSER_HANDLER_TEST_AGENT (solo tests: el único pid que cuenta como agente),
-#   BROWSER_HANDLER_CLAUDE_JSON (~/.claude.json; lo lee doctor).
+#   BROWSER_HANDLER_TEST_AGENT (solo tests: pid(s) que cuentan como agente, separados por espacio),
+#   BROWSER_HANDLER_CLAUDE_JSON (~/.claude.json; lo lee doctor),
+#   BROWSER_HANDLER_CLAUDE_SESSIONS (~/.claude/sessions: nombre de cada sesión; lo leen status y el proxy).
 set -euo pipefail
 PORT_BASE="${BROWSER_HANDLER_PORT_BASE:-9222}"
 case "$PORT_BASE" in ""|*[!0-9]*) echo "browser-handler: BROWSER_HANDLER_PORT_BASE inválido" >&2; exit 1 ;; esac
@@ -171,6 +172,10 @@ inst_browser() { echo "${1%%.*}"; }
 inst_profile() { case "$1" in *.*) echo "${1#*.}" ;; *) echo default ;; esac; }
 
 # Pestañas y aprobaciones pendientes de una instancia (vía su proxy).
+# Nombre de la sesión de Claude Code (/rename) del agente con ese pid; vacío si no hay
+session_name_of() {
+  sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' "${BROWSER_HANDLER_CLAUDE_SESSIONS:-$HOME/.claude/sessions}/$1.json" 2>/dev/null | head -1
+}
 inst_tabs() { curl -sf --max-time 1 "http://127.0.0.1:$1/json/list" | grep -o '"type": *"page"' | grep -c . || true; }
 inst_pending() {
   local p
@@ -180,7 +185,7 @@ inst_pending() {
 }
 
 status() {
-  local fmt="${1:-text}" exposed=0 own_exposed=0 others="" first=1 pid addrs a ver="" b name port bpid
+  local sname fmt="${1:-text}" exposed=0 own_exposed=0 others="" first=1 pid addrs a ver="" b name port bpid
   local insts ours="" def own_line="" tabs pending npend
   ports_file
   gc_sessions >/dev/null 2>&1 || true
@@ -211,9 +216,11 @@ status() {
     while read -r name port pid bpid; do
       [ -n "$name" ] || continue
       [ $first = 1 ] || printf ','; first=0
-      printf '{"name":%s,"browser":%s,"profile":%s,"port":%s,"pid":%s,"browser_pid":%s,"tabs":%s,"pending":%s}' \
+      sname=""
+      case "$name" in *.s[0-9]*) sname=$(session_name_of "${name##*.s}") ;; esac
+      printf '{"name":%s,"browser":%s,"profile":%s,"port":%s,"pid":%s,"browser_pid":%s,"tabs":%s,"pending":%s,"session":%s}' \
         "$(json_str "$name")" "$(json_str "$(inst_browser "$name")")" "$(json_str "$(inst_profile "$name")")" \
-        "$port" "$pid" "${bpid:-null}" "$(inst_tabs "$port")" "$(inst_pending "$port")"
+        "$port" "$pid" "${bpid:-null}" "$(inst_tabs "$port")" "$(inst_pending "$port")" "$(json_str "$sname")"
     done <<< "$insts"
     # own: la instancia por defecto con el formato anterior (lo usa el icono)
     printf '],"own":'
@@ -239,7 +246,8 @@ status() {
     while read -r id pid agent cwd; do
       [ -n "$id" ] || continue
       [ $first = 1 ] || printf ','; first=0
-      printf '{"id":%s,"pid":%s,"agent":%s,"cwd":%s}' "$(json_str "$id")" "$pid" "$(json_str "$agent")" "$(json_str "$cwd")"
+      printf '{"id":%s,"pid":%s,"agent":%s,"cwd":%s,"name":%s}' "$(json_str "$id")" "$pid" "$(json_str "$agent")" \
+        "$(json_str "$cwd")" "$(json_str "$(session_name_of "$pid")")"
     done <<< "$(live_sessions)"
     printf '],"profiles":['
     first=1
@@ -655,23 +663,28 @@ agent_type_of_pid() {
 }
 
 # El proceso del agente (claude o agy) del que cuelga el hook (el hook corre bajo un shell hijo suyo).
+# Con "root" sigue subiendo y devuelve el agente más externo: un agente hijo (claude -p, background)
+# comparte la instancia de su ancestro raíz en lugar de abrir otro navegador.
 # Retorna: "<pid> <tipo>" donde tipo es 'claude' o 'agy'
 agent_pid() {
-  local p=$PPID i atype
-  for i in 1 2 3 4 5 6 7 8; do
+  local p=$PPID i atype found="" max=8
+  [ "${1:-}" = root ] && max=24
+  for i in $(seq 1 "$max"); do
     if [ -n "${BROWSER_HANDLER_TEST_AGENT+x}" ]; then
-      atype=""; [ "$p" = "$BROWSER_HANDLER_TEST_AGENT" ] && atype=claude
+      atype=""
+      case " $BROWSER_HANDLER_TEST_AGENT " in *" $p "*) atype=claude ;; esac
     else
       atype=$(agent_type_of_pid "$p")
     fi
     if [ -n "$atype" ]; then
-      echo "$p $atype"
-      return 0
+      found="$p $atype"
+      [ "${1:-}" = root ] || break
     fi
     p=$(ps -p "$p" -o ppid= 2>/dev/null | tr -d ' ')
     [ -n "$p" ] && [ "$p" -gt 1 ] || break
   done
-  return 1
+  [ -n "$found" ] || return 1
+  echo "$found"
 }
 
 # "<id> <pid> <tipo> <cwd>" por sesión viva; borra las de procesos muertos y registra procesos claude/agy activos sin fichero.
@@ -898,7 +911,7 @@ mcp_serve() {
   gc_sessions >/dev/null 2>&1 || true
   if [ -z "$inst" ]; then
     name="$(default_browser || echo chrome)"
-    if pid_type=$(agent_pid); then
+    if pid_type=$(agent_pid root); then
       read -r apid atype <<< "$pid_type"
       name="$name.s$apid"
     else
@@ -940,7 +953,7 @@ doctor() {
     name="$inst"
   else
     name="$(default_browser || echo chrome)"
-    if pid_type=$(agent_pid); then
+    if pid_type=$(agent_pid root); then
       read -r apid _ <<< "$pid_type"
       [ -z "$(instance_line "$name.s$apid")" ] || name="$name.s$apid"
     fi

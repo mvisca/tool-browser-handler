@@ -102,9 +102,18 @@ Instancia = navegador + perfil. `start chrome` usa el perfil `default`
   nombre). Sin puerto libre, `mcp-serve` falla con `no quedan puertos para la
   sesión <pid> …` en stderr y en su log.
 - Las instancias de sesión cuyo agente ya no vive (huérfanas) se recogen en
-  `mcp-serve`, `start`, `status` y al cerrar una sesión.
+  `mcp-serve`, `start`, `status` y al cerrar una sesión. Además, el proxy
+  comprueba cada 5 s que el agente dueño siga vivo: si murió (p. ej. `kill -9`),
+  cierra el navegador y lanza la misma limpieza.
 - Los subagentes heredan el servidor de la sesión padre: comparten su
-  instancia.
+  instancia. Un agente hijo en otro proceso (`claude -p`, en segundo plano)
+  tampoco abre navegador: usa la instancia de su agente raíz.
+- La pestaña 1 muestra el nombre de la sesión dueña (`/rename`, de
+  `~/.claude/sessions/<pid>.json`; si no hay, la carpeta) en un `h1`. La sirve
+  el proxy en `/_browser-handler/owner`: se recarga cada minuto y revalida el
+  nombre cada 5 s. Está oculta a los clientes CDP (no aparece en
+  `/json/list` ni en `Target.getTargets`; cerrarla o adjuntarse da error). El
+  menú bar muestra el mismo nombre junto a la instancia y a la sesión.
 - Si `mcp-serve` no identifica al agente, usa la instancia por defecto del
   navegador y lo anota en `<instancia>.mcp-serve.log`.
 - Los perfiles con nombre (`chrome.admin`) siguen igual: se comparten entre

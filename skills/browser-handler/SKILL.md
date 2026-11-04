@@ -11,7 +11,7 @@ Navegador de desarrollo con perfil propio (sin las cuentas ni contraseñas del u
 
 - Un solo servidor: `browser-handler`, tools `mcp__browser-handler__*`. ¿Están en esta sesión? → usarlas (paso 3).
 - Cada sesión de agente tiene su propia instancia: `<navegador por defecto>.s<pid del agente>` (p. ej. `brave.s4821`). Arranca sola al iniciar la sesión; no hace falta `browser-handler start`.
-- La instancia de sesión es efímera: perfil nuevo, puerto libre de 9225–9231. Al cerrar la sesión se borran el perfil y el puerto. Otras sesiones no la ven.
+- La instancia de sesión es efímera: perfil nuevo, puerto libre de 9225–9231. Al cerrar la sesión se borran el perfil y el puerto. Otras sesiones no la ven. La pestaña 1 (nombre de la sesión) es del proxy y no aparece en `list_pages`: no buscarla ni cerrarla.
 - Si no hay tools `mcp__browser-handler__*`:
   1. `browser-handler mcp on <raíz del proyecto>`, sin `--instance` (es lo recomendado). Pide permiso: es `ask`.
   2. Avisar al usuario: el servidor se carga en la próxima sesión de Claude Code en ese proyecto (o probar `/mcp` para reconectar). No hay forma de cargarlo en la sesión actual sin eso.

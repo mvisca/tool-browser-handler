@@ -11,6 +11,7 @@ Salida: 0 normal (SIGTERM/SIGINT o el navegador murió), 3 puerto ocupado, 1 el 
 """
 import argparse
 import asyncio
+import html
 import fcntl
 import itertools
 import json
@@ -19,6 +20,7 @@ import re
 import secrets
 import shlex
 import signal
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +35,18 @@ from browser_handler.gate import ActionLog, Gate, Whitelist  # noqa: E402
 STATE = Path(os.environ.get("BROWSER_HANDLER_STATE_DIR") or Path.home() / ".local/state/browser-handler")
 ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
 READY_TIMEOUT = 30
+OWNER_RE = re.compile(r"\.s(\d+)$")  # instancia de sesión: <navegador>.s<pid del agente>
+OWNER_POLL = float(os.environ.get("BROWSER_HANDLER_OWNER_POLL") or 5)  # s: dueño vivo y nombre de sesión
+CLAUDE_SESSIONS = Path(os.environ.get("BROWSER_HANDLER_CLAUDE_SESSIONS") or Path.home() / ".claude/sessions")
+OWNER_PATH = "/_browser-handler/owner"
+OWNER_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="60">
+<title>{name}</title></head><body style="font-family:Arial,sans-serif;margin:3em">
+<h1 id="n" style="font-family:Arial,sans-serif">{name}</h1>
+<p style="color:#666">Navegador de la sesión <b id="n2">{name}</b> · instancia {instance} · pid {pid}</p>
+<script>setInterval(async()=>{{try{{const r=await fetch("{path}.json");const j=await r.json();
+for(const id of["n","n2"])document.getElementById(id).textContent=j.name;document.title=j.name}}catch(e){{}}}},{poll});</script>
+</body></html>
+"""
 ATTACH_METHODS = ("Target.setAutoAttach", "Target.attachToTarget")
 
 
@@ -114,6 +128,12 @@ class Proxy:
         self.stop = asyncio.Event()
         self.signaled = False
         self.exit_code = 0
+        self.owner_gone = False
+        m = OWNER_RE.search(self.instance)
+        self.owner_pid = int(m.group(1)) if m else None
+        self.session_name = self.read_session_name() if self.owner_pid else None
+        self.owner_tid = None  # pestaña 1 con el nombre de la sesión: oculta a los clientes
+        self.hidden_sids = set()
 
     # --- Navegador y pipe ---
 
@@ -153,10 +173,56 @@ class Proxy:
         # Referencia fuerte: asyncio solo guarda las tareas con referencia débil y el GC destruiría
         # el lector del pipe en plena espera (el proxy saldría y mataría al navegador).
         self.bg_tasks = [asyncio.create_task(self.read_pipe(reader)), asyncio.create_task(self.watch_browser())]
+        if self.owner_pid:
+            self.bg_tasks.append(asyncio.create_task(self.watch_owner(self.owner_pid)))
 
     async def watch_browser(self):
         await self.proc.wait()
         self.stop.set()
+
+    async def watch_owner(self, pid):
+        # El proxy corre desacoplado: si el agente dueño muere sin pasar por SessionEnd, se cierra solo
+        while True:
+            await asyncio.sleep(OWNER_POLL)
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                self.owner_gone = True
+                self.stop.set()
+                return
+            except PermissionError:
+                pass
+            self.session_name = self.read_session_name()
+
+    def read_session_name(self):
+        # Nombre de Claude Code (/rename); si no hay, la carpeta de la sesión registrada por el hook
+        try:
+            name = json.loads((CLAUDE_SESSIONS / f"{self.owner_pid}.json").read_text()).get("name")
+            if name:
+                return str(name)
+        except (OSError, ValueError, AttributeError):
+            pass
+        for f in (STATE / "sessions").glob("*"):
+            try:
+                parts = f.read_text().split(None, 2)
+            except OSError:
+                continue
+            if parts and parts[0] == str(self.owner_pid) and len(parts) == 3:
+                return Path(parts[2].strip()).name
+        return f"pid {self.owner_pid}"
+
+    async def setup_owner_tab(self):
+        # Pestaña 1 = página del proxy con el nombre; se crea antes que la de trabajo y se cierran las iniciales
+        try:
+            initial = [t["targetId"] for t in (await self.internal("Target.getTargets")).get("targetInfos", [])
+                       if t.get("type") == "page"]
+            r = await self.internal("Target.createTarget", {"url": f"http://127.0.0.1:{self.port}{OWNER_PATH}"})
+            self.owner_tid = r.get("targetId")
+            await self.internal("Target.createTarget", {"url": "about:blank"})
+            for tid in initial:
+                await self.internal("Target.closeTarget", {"targetId": tid})
+        except (RuntimeError, ConnectionError, asyncio.TimeoutError) as e:
+            print(f"browser-handler-proxy: pestaña de sesión no creada ({e})", file=sys.stderr)
 
     async def read_pipe(self, reader):
         try:
@@ -207,6 +273,9 @@ class Proxy:
             if owner is None:
                 return
             client, orig_id, method = owner
+            if method == "Target.getTargets" and self.owner_tid:
+                r = msg.get("result") or {}
+                r["targetInfos"] = [t for t in r.get("targetInfos", []) if t.get("targetId") != self.owner_tid]
             if method == "Target.attachToTarget":
                 sid = (msg.get("result") or {}).get("sessionId")
                 if sid:
@@ -230,10 +299,23 @@ class Proxy:
         for m in parked:
             self.route_event(m)
 
+    def hidden(self, method, params, sid):
+        tid = params.get("targetId") or (params.get("targetInfo") or {}).get("targetId")
+        if not (sid in self.hidden_sids or params.get("sessionId") in self.hidden_sids
+                or self.owner_tid is not None and tid == self.owner_tid):
+            return False
+        if method == "Target.attachedToTarget" and params.get("sessionId"):
+            self.hidden_sids.add(params["sessionId"])
+        elif method == "Target.detachedFromTarget":
+            self.hidden_sids.discard(params.get("sessionId"))
+        return True
+
     def route_event(self, msg):
         method = msg.get("method")
         params = msg.get("params") or {}
         sid = msg.get("sessionId")
+        if self.hidden(method, params, sid):
+            return
         if sid in self.parked_sids or params.get("sessionId") in self.parked_sids:
             self.parked.append(msg)
             return
@@ -277,6 +359,9 @@ class Proxy:
             method = msg.get("method")
             sid = msg.get("sessionId")
             params = msg.get("params") or {}
+            if self.owner_tid and (params.get("targetId") == self.owner_tid or sid in self.hidden_sids):
+                client.send(error_msg(cid, "pestaña reservada (nombre de la sesión)", sid))
+                return
             reason = await self.gate.check(client.name, method, params)
             if prev is not None:
                 await prev
@@ -364,8 +449,20 @@ class Proxy:
         await self.ready.wait()
         r = await self.internal("Target.getTargets")
         pages = [{"id": t.get("targetId"), "type": t.get("type"), "title": t.get("title"), "url": t.get("url")}
-                 for t in r.get("targetInfos", []) if t.get("type") == "page"]
+                 for t in r.get("targetInfos", []) if t.get("type") == "page" and t.get("targetId") != self.owner_tid]
         return web.json_response(pages)
+
+    async def owner_page(self, request):
+        if not self.owner_pid:
+            raise web.HTTPNotFound()
+        return web.Response(content_type="text/html", text=OWNER_HTML.format(
+            name=html.escape(self.session_name), instance=html.escape(self.instance), pid=self.owner_pid,
+            path=OWNER_PATH, poll=int(OWNER_POLL * 1000)))
+
+    async def owner_json(self, request):
+        if not self.owner_pid:
+            raise web.HTTPNotFound()
+        return web.json_response({"name": self.session_name, "pid": self.owner_pid})
 
     async def state(self, request):
         return web.json_response({
@@ -399,6 +496,8 @@ class Proxy:
         app.router.add_get("/json/version", self.json_version)
         app.router.add_get("/json/list", self.json_list)
         app.router.add_get("/_browser-handler/state", self.state)
+        app.router.add_get(OWNER_PATH, self.owner_page)
+        app.router.add_get(OWNER_PATH + ".json", self.owner_json)
         app.router.add_get("/devtools/browser/{token}", self.ws_browser)
         return app
 
@@ -463,6 +562,8 @@ class Proxy:
                     print("browser-handler-proxy: el navegador no respondió", file=sys.stderr)
                     self.exit_code = 1
             else:
+                if self.owner_pid:
+                    await self.setup_owner_tab()
                 self.write_instance()
                 self.ready.set()
                 await stopped
@@ -477,6 +578,10 @@ class Proxy:
             await asyncio.gather(*getattr(self, "bg_tasks", ()), return_exceptions=True)
             await runner.cleanup()
             self.inst_file.unlink(missing_ok=True)
+        if self.owner_gone:
+            # Perfil y puerto de la sesión huérfana: los recoge gc_sessions (misma ruta que SessionEnd)
+            subprocess.Popen([str(REPO / "bin" / "browser-handler"), "_reap", ""], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return self.exit_code
 
 

@@ -167,7 +167,10 @@ cat >"$PLIST" <<EOF
 EOF
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-launchctl bootstrap "$DOMAIN" "$PLIST"
+# bootout es asíncrono: bootstrap antes de que se descargue falla con "5: Input/output error"
+for i in $(seq 1 20); do launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
+for i in 1 2 3; do launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null && break; sleep 1; done \
+  || launchctl bootstrap "$DOMAIN" "$PLIST"
 # Relanza el icono para que use el código recién instalado; no falla si el agente no quedó cargado.
 launchctl kickstart -k "$DOMAIN/$LABEL" 2>/dev/null || true
 claude_settings add

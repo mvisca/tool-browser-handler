@@ -89,7 +89,8 @@ SEP = "-"
 
 
 def instance_title(i):
-    t = f"{i['name']} · :{i['port']} · {plural(i['tabs'], 'pestaña')}"
+    owner = f" · {i['session']}" if i.get("session") else ""
+    t = f"{i['name']}{owner} · :{i['port']} · {plural(i['tabs'], 'pestaña')}"
     n = len(i.get("pending") or [])
     return t + (f" · {plural(n, 'pendiente')}" if n else "")
 
@@ -133,7 +134,8 @@ def menu_model(s, busy=False):
         m.append(item(f"Sesiones de agentes: {len(sessions)}{detail}"))
         for x in sessions:
             agent = x.get("agent") or "claude"
-            m.append(item(f"   [{agent}] {Path(x['cwd']).name or x['cwd']} · pid {x['pid']}"))
+            name = f"{x['name']} · " if x.get("name") else ""
+            m.append(item(f"   [{agent}] {name}{Path(x['cwd']).name or x['cwd']} · pid {x['pid']}"))
     else:
         m.append(item("Sin sesiones de agentes"))
     profiles = s.get("profiles", [])

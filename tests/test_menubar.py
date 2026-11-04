@@ -197,3 +197,12 @@ def test_menu_ver_acciones_y_log(mb, state_dir):
 def test_menu_sin_navegadores(mb):
     t = titles(mb.menu_model(state(installed=[], default="")))
     assert "Ningún navegador soportado instalado" in t
+
+
+def test_menu_nombre_de_sesion(mb):
+    i = dict(inst("chrome.s42", 9226), session="Browser-handler")
+    s = state(instances=[i], sessions=[{"id": "x", "pid": 42, "agent": "claude", "cwd": "/tmp/proj",
+                                        "name": "Browser-handler"}])
+    t = titles(mb.menu_model(s))
+    assert "chrome.s42 · Browser-handler · :9226 · 1 pestaña" in t
+    assert "   [claude] Browser-handler · proj · pid 42" in t

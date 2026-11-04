@@ -504,3 +504,54 @@ def test_puerto_ocupado_sale_3(state_dir, tmp_path):
     assert proc.returncode == 3
     assert not (state_dir / "default.browser.log").exists()
     assert not (state_dir / "instances" / "default.json").exists()
+
+
+# --- Pestaña de la sesión dueña ---
+
+async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_path):
+    me = os.getpid()
+    sessions = tmp_path / "claude-sessions"
+    sessions.mkdir()
+    (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "Mi sesión <1>"}))
+    p = Proxy(state_dir, tmp_path, instance=f"chrome.s{me}", whitelist_extra=["Test.*"],
+              env={"BROWSER_HANDLER_CLAUDE_SESSIONS": str(sessions), "BROWSER_HANDLER_OWNER_POLL": "0.2"})
+    try:
+        p.wait_ready()
+        async with aiohttp.ClientSession() as s:
+            async with s.get(p.base + "/_browser-handler/owner") as r:
+                page = await r.text()
+            async with s.get(p.base + "/json/list") as r:
+                lst = await r.json()
+        assert '<h1 id="n" style="font-family:Arial,sans-serif">Mi sesión &lt;1&gt;</h1>' in page
+        # La inicial (T1) se cerró; la de la sesión (NT-1) no se ve; queda la de trabajo (NT-2)
+        assert [t["id"] for t in lst] == ["NT-2"]
+        c = await connect(p)
+        try:
+            r = await c.call(1, "Target.getTargets")
+            assert [t["targetId"] for t in r["result"]["targetInfos"]] == ["NT-2"]
+            r = await c.call(2, "Target.closeTarget", {"targetId": "NT-1"})
+            assert "pestaña reservada" in r["error"]["message"]
+            await c.call(3, "Test.emit", {"method": "Target.targetInfoChanged",
+                                          "params": {"targetInfo": {"targetId": "NT-1"}}})
+            await c.call(4, "Test.emit", {"method": "Target.targetInfoChanged",
+                                          "params": {"targetInfo": {"targetId": "NT-2"}}})
+            changed = [e["params"]["targetInfo"]["targetId"] for e in c.events
+                       if e.get("method") == "Target.targetInfoChanged"]
+            assert changed == ["NT-2"]
+        finally:
+            await c.close()
+        # Revalidación: un /rename se refleja sin reiniciar
+        (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "Renombrada"}))
+        await asyncio.sleep(0.6)
+        async with aiohttp.ClientSession() as s:
+            async with s.get(p.base + "/_browser-handler/owner.json") as r:
+                assert (await r.json())["name"] == "Renombrada"
+    finally:
+        p.stop()
+
+
+async def test_instancia_sin_dueno_no_tiene_pestana_de_sesion(make_proxy):
+    p = make_proxy()
+    async with aiohttp.ClientSession() as s:
+        async with s.get(p.base + "/_browser-handler/owner") as r:
+            assert r.status == 404

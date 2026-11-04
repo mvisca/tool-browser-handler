@@ -9,6 +9,7 @@ IN_FD, OUT_FD = 3, 4
 attach_count = 0
 target_count = 0
 auto_attach = False
+targets = [{"targetId": "T1", "type": "page", "title": "Fake", "url": "about:blank"}]
 
 
 def send(msg):
@@ -19,7 +20,7 @@ def send(msg):
 
 
 def handle(cmd):
-    global attach_count, target_count, auto_attach
+    global attach_count, target_count, auto_attach, targets
     method = cmd.get("method")
     params = cmd.get("params") or {}
     result = {"echo": method, "params": params}
@@ -41,17 +42,18 @@ def handle(cmd):
         target_count += 1
         tid = "NT-%d" % target_count
         result = {"targetId": tid}
+        targets.append({"targetId": tid, "type": "page", "title": "", "url": params.get("url", "")})
         if auto_attach:
             attach_count += 1
             send({"method": "Target.attachedToTarget",
                   "params": {"sessionId": "S-%d" % attach_count, "waitingForDebugger": False,
                              "targetInfo": {"targetId": tid, "type": "page", "url": params.get("url", "")}}})
     elif method == "Target.closeTarget":
+        targets = [t for t in targets if t["targetId"] != params.get("targetId")]
         send({"method": "Target.targetDestroyed", "params": {"targetId": params.get("targetId")}})
         result = {"success": True}
     elif method == "Target.getTargets":
-        result = {"targetInfos": [{"targetId": "T1", "type": "page",
-                                   "title": "Fake", "url": "about:blank"}]}
+        result = {"targetInfos": targets}
     elif method == "Test.emit":
         ev = {"method": params.get("method"), "params": params.get("params") or {}}
         if params.get("sessionId"):

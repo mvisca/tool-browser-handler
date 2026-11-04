@@ -17,8 +17,8 @@ Si falta una dependencia de `requirements.txt`:
 - La DB de feinai (`.feinai/`) es estado local: no se commitea.
 - Los tests no tocan `~/.local/{share,state}/browser-handler`, `~/.claude` ni `~/.claude.json`: usar
   `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`, `BROWSER_HANDLER_CLAUDE_SETTINGS` y
-  `BROWSER_HANDLER_CLAUDE_JSON` (el `~/.claude.json` que lee `doctor`). `BROWSER_HANDLER_TEST_AGENT=<pid>`
-  hace que ese pid sea el único que cuenta como agente (instancias de sesión con un agente falso).
+  `BROWSER_HANDLER_CLAUDE_JSON` (el `~/.claude.json` que lee `doctor`). `BROWSER_HANDLER_TEST_AGENT="<pid> [<pid>…]"`
+  hace que solo esos pids cuenten como agentes (varios = agente hijo bajo uno raíz) (instancias de sesión con un agente falso).
 
 ## Quality gates por defecto
 

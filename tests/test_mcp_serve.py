@@ -190,3 +190,57 @@ def test_plantilla():
 
 def test_ayuda_menciona_mcp_serve(cli):
     assert "mcp-serve" in cli.run("--help", check=True).stdout
+
+
+def test_agente_hijo_comparte_la_instancia_del_raiz(cli):
+    # Un agente hijo (proceso aparte bajo otro agente) no abre navegador: usa la instancia del ancestro raíz
+    inner = cli.tmp / "hijo"
+    inner.write_text('#!/bin/bash\nexport BROWSER_HANDLER_TEST_AGENT="$OUTER $$"\n'
+                     '"$FAKE_CLI" mcp-serve 2>"$FAKE_OUT.err"\necho $? >"$FAKE_OUT.rc"\nexec sleep 600\n')
+    inner.chmod(0o755)
+    cli.agent_bin.write_text('#!/bin/bash\nexport OUTER=$$\n"$FAKE_INNER" &\nexec sleep 600\n')
+    out = cli.tmp / "agent0"
+    env = dict(cli.env, FAKE_CLI=str(CLI), FAKE_OUT=str(out), FAKE_INNER=str(inner))
+    import subprocess
+    p = subprocess.Popen([str(cli.agent_bin)], env=env, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    cli.agents.append(p)
+    rc = out.with_suffix(".rc")
+    end = time.time() + 30
+    while time.time() < end and not (rc.exists() and rc.read_text().strip()):
+        time.sleep(0.1)
+    assert rc.read_text().strip() == "0", out.with_suffix(".err").read_text()
+    assert cli.wait_instance(f"chrome.s{p.pid}") is not None
+    assert len([n for n in cli.instances() if ".s" in n]) == 1
+
+
+def test_proxy_se_cierra_solo_si_muere_el_agente(cli):
+    # kill -9 del agente: sin SessionEnd ni menú bar, el proxy detecta al dueño muerto y limpia
+    cli.env["BROWSER_HANDLER_OWNER_POLL"] = "0.3"
+    p, rc, err = cli.agent()
+    assert rc == 0, err
+    name = f"chrome.s{p.pid}"
+    assert cli.wait_instance(name) is not None
+    assert (cli.data / name).exists()
+    p.kill()
+    p.wait()
+    end = time.time() + 30
+    while time.time() < end and (name in cli.instances() or (cli.data / name).exists()
+                                 or name in cli.port_entries()):
+        time.sleep(0.2)
+    assert name not in cli.instances()
+    assert not (cli.data / name).exists()
+    assert name not in cli.port_entries()
+
+
+def test_status_muestra_el_nombre_de_la_sesion(cli):
+    p, rc, err = cli.agent()
+    assert rc == 0, err
+    sessions = cli.home / ".claude" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / f"{p.pid}.json").write_text(json.dumps({"pid": p.pid, "name": "Mi sesión"}, ensure_ascii=False))
+    assert cli.wait_instance(f"chrome.s{p.pid}") is not None
+    st = json.loads(cli.run("status", "--json").stdout)
+    assert [i["session"] for i in st["instances"]] == ["Mi sesión"]
+    # La pestaña de la sesión no cuenta: queda solo la de trabajo
+    assert [i["tabs"] for i in st["instances"]] == [1]
