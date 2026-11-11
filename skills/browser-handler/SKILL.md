@@ -15,7 +15,7 @@ Development browser with its own profile (without the user's accounts or passwor
 - If there are no `mcp__browser-handler__*` tools:
   1. `browser-handler mcp on <project root>`, without `--instance` (the recommended way). It asks for permission: it is `ask`.
   2. Tell the user: the server is loaded in the next Claude Code session in that project (or try `/mcp` to reconnect). There is no way to load it in the current session without that.
-- **No browser chosen:** if the session-start context, `doctor` or an error says "falta elegir el navegador de desarrollo", ask the user which one to use, listing the installed ones and the recommended one from that message (it avoids the user's habitual browser). Then `browser-handler use <browser>` and ask the user to reconnect the server with `/mcp` (or open a new session). With no Chromium-based browser installed, tell the user that Chrome, Brave or Chromium is needed and offer to install one in the way that fits their OS; do not install without asking.
+- **No browser chosen:** if the session-start context, `doctor` or an error says "the development browser has not been chosen", ask the user which one to use, listing the installed ones and the recommended one from that message (it avoids the user's habitual browser). Then `browser-handler use <browser>` and ask the user to reconnect the server with `/mcp` (or open a new session). With no Chromium-based browser installed, tell the user that Chrome, Brave or Chromium is needed and offer to install one in the way that fits their OS; do not install without asking.
 - Status: `browser-handler status` (instances, ports, pause, pending approvals). Diagnostics: `browser-handler doctor` (section 4).
 
 ## 2. Choose the mode
@@ -40,9 +40,9 @@ Development browser with its own profile (without the user's accounts or passwor
 - Before an action that will open a dialog, say in one line what you are going to do, so the human knows what they are approving.
 - **Login:** the session profile is ephemeral and starts with no signed-in sessions. For a site with login, ask the human to sign in in the instance's window and wait for them to confirm. Never ask for, type or fill in credentials.
 - Proxy errors (they come as a tool error, `browser-handler: <reason>`):
-  - `denegado por el humano` → do not retry; ask or change approach.
-  - `humano al control (pausa)` → stop and wait for the user to resume. Do not run `resume`.
-  - `sin respuesta del humano (timeout)` → tell the user before retrying.
+  - `denied by the human` → do not retry; ask or change approach.
+  - `human in control (paused)` → stop and wait for the user to resume. Do not run `resume`.
+  - `no answer from the human (timeout)` → tell the user before retrying.
 - Decision history: `browser-handler actions [n]`.
 
 ## 4. If something fails
@@ -52,9 +52,9 @@ On any tool error or timeout that is not one of the three above, run `browser-ha
 - Without `--instance` it checks this session's instance (if running; otherwise, the default one). With `--instance N`, that one.
 - It prints one line per check: browser installed, `npx`, proxy alive, `/json/version` in ≤ 2 s, pause, pending approvals (with the method), requests without a decision in the log, MCP registered in the cwd and icon.
   - `OK` → fine.
-  - `FALLA … → <action>` → follow that action. If the action is the human's (answer the dialog, lift the pause, reopen the session), tell them and wait.
-  - `AVISO` → informational; does not block.
-- Exits with 1 if there is any `FALLA`, with 0 otherwise.
+  - `FAIL … → <action>` → follow that action. If the action is the human's (answer the dialog, lift the pause, reopen the session), tell them and wait.
+  - `WARN` → informational; does not block.
+- Exits with 1 if there is any `FAIL`, with 0 otherwise.
 - If everything is `OK` and the tool kept failing, tell the user the error and the `doctor` output.
 - Logs: `browser-handler log`; if the instance did not start, `~/.local/state/browser-handler/<instance>.mcp-serve.log` (it also notes there if the agent was not identified and the default instance was used).
 

@@ -58,7 +58,7 @@ PY
 }
 
 if [ "${1:-}" = --settings-only ]; then
-  case "${2:-add}" in add|remove) ;; *) echo "uso: $0 --settings-only [add|remove]" >&2; exit 2 ;; esac
+  case "${2:-add}" in add|remove) ;; *) echo "usage: $0 --settings-only [add|remove]" >&2; exit 2 ;; esac
   mkdir -p "$(dirname "$SETTINGS")"
   claude_settings "${2:-add}"
   exit 0
@@ -72,7 +72,7 @@ if [ "${1:-}" = --uninstall ]; then
   fi
   [ -L "$LINK" ] && rm -f "$LINK"
   [ -L "$SKILL_LINK" ] && rm -f "$SKILL_LINK"
-  echo "browser-handler: desinstalado"
+  echo "browser-handler: uninstalled"
   exit 0
 fi
 
@@ -93,7 +93,7 @@ if [ -f "$HOME/.local/state/chrome-dev/pid" ] || [ -e "$HOME/.local/share/chrome
   rmdir "$HOME/.local/share/chrome-dev" 2>/dev/null || true
   rm -rf "$HOME/.local/state/chrome-dev"
   [ -L "$HOME/.local/bin/chrome-dev" ] && rm -f "$HOME/.local/bin/chrome-dev"
-  echo "browser-handler: migrado desde chrome-dev"
+  echo "browser-handler: migrated from chrome-dev"
 fi
 
 # Migración desde browser-dev (nombre anterior): cerrar su instancia, mover perfiles y estado, quitar lo viejo.
@@ -117,7 +117,7 @@ if [ -e "$OLD_SHARE" ] || [ -e "$OLD_STATE" ] || [ -f "$HOME/Library/LaunchAgent
   fi
   rm -rf "$OLD_SHARE" "$OLD_STATE"
   [ -L "$HOME/.local/bin/browser-dev" ] && rm -f "$HOME/.local/bin/browser-dev"
-  echo "browser-handler: migrado desde browser-dev"
+  echo "browser-handler: migrated from browser-dev"
 fi
 
 chmod +x "$REPO/bin/browser-handler"
@@ -141,7 +141,7 @@ fi
 # Linux: sin icono de barra de menús ni LaunchAgent; el diálogo de aprobación usa zenity.
 if [ "$(uname)" != Darwin ]; then
   claude_settings add
-  echo "browser-handler: instalado (CLI: $LINK)"
+  echo "browser-handler: installed (CLI: $LINK)"
   exit 0
 fi
 
@@ -174,4 +174,4 @@ for i in 1 2 3; do launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null && break; 
 # Relanza el icono para que use el código recién instalado; no falla si el agente no quedó cargado.
 launchctl kickstart -k "$DOMAIN/$LABEL" 2>/dev/null || true
 claude_settings add
-echo "browser-handler: instalado (CLI: $LINK · icono: $LABEL)"
+echo "browser-handler: installed (CLI: $LINK · icon: $LABEL)"

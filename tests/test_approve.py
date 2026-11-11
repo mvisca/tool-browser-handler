@@ -43,12 +43,12 @@ def test_escapes_quotes_and_backslashes():
 
 def test_readable_text_and_risk():
     s = run("chrome", "Page.navigate", '{"url":"https://example.com"}').stderr
-    assert "Abrir https://example.com" in s
-    assert "Riesgo medio · chrome" in s
+    assert "Open https://example.com" in s
+    assert "Risk medium · chrome" in s
     assert "Page.navigate" in s
-    assert "Riesgo ALTO" in run("chrome", "Runtime.evaluate", '{"expression":"1"}').stderr
+    assert "Risk HIGH" in run("chrome", "Runtime.evaluate", '{"expression":"1"}').stderr
     for m in ("Browser.grantPermissions", "DOM.setFileInputFiles", "Network.getCookies", "Fetch.enable"):
-        assert "Riesgo ALTO" in run("chrome", m, "{}").stderr, m
+        assert "Risk HIGH" in run("chrome", m, "{}").stderr, m
 
 
 def test_permissions_and_sensitive_details():
@@ -57,25 +57,25 @@ def test_permissions_and_sensitive_details():
         "Browser.grantPermissions",
         '{"permissions":["videoCapture","audioCapture"],"origin":"https://meet.example.com"}',
     ).stderr
-    assert "Otorgar permiso de: cámara (videoCapture), micrófono (audioCapture) en https://meet.example.com" in s
-    assert "Riesgo ALTO · chrome" in s
+    assert "Grant permission for: camera (videoCapture), microphone (audioCapture) on https://meet.example.com" in s
+    assert "Risk HIGH · chrome" in s
 
     s2 = run(
         "chrome",
         "Browser.setPermission",
         '{"permission":{"name":"geolocation"},"setting":"granted","origin":"https://maps.example.com"}',
     ).stderr
-    assert "Otorgar permiso de: ubicación (GPS) (geolocation) en https://maps.example.com" in s2
+    assert "Grant permission for: location (GPS) (geolocation) on https://maps.example.com" in s2
 
     s3 = run(
         "chrome",
         "Browser.setPermission",
         '{"permission":{"name":"notifications"},"setting":"denied"}',
     ).stderr
-    assert "Denegar permiso de: notificaciones (notifications)" in s3
+    assert "Deny permission for: notifications" in s3
 
     s4 = run("chrome", "DOM.setFileInputFiles", '{"files":["/tmp/dni.pdf"]}').stderr
-    assert "Subir archivos locales: /tmp/dni.pdf" in s4
+    assert "Upload local files: /tmp/dni.pdf" in s4
 
 
 def test_empty_params_and_truncated_json():
@@ -88,7 +88,7 @@ def test_empty_params_and_truncated_json():
 def test_buttons_default_n_and_title():
     r = run("chrome.admin", "Input.dispatchMouseEvent", "{}")
     s = r.stderr
-    assert '{"N — denegar", "Y — esta vez", "A — siempre"}' in s
+    assert '{"N — deny", "Y — this time", "A — always"}' in s
     assert "default button 1" in s
     assert 'with title "browser-handler"' in s
     assert "with icon caution" in s

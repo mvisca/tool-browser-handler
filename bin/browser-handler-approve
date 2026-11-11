@@ -21,64 +21,64 @@ try:
 except ValueError:
     p = None
 g = (p or {}).get
-B, M, A = "bajo", "medio", "ALTO"
+B, M, A = "low", "medium", "HIGH"
 PERM_NAMES = {
-    "videoCapture": "cámara",
-    "camera": "cámara",
-    "audioCapture": "micrófono",
-    "microphone": "micrófono",
-    "geolocation": "ubicación (GPS)",
-    "notifications": "notificaciones",
-    "clipboardReadWrite": "leer y escribir portapapeles",
-    "clipboard-read": "leer portapapeles",
-    "clipboardSanitizedWrite": "escribir portapapeles",
-    "clipboard-write": "escribir portapapeles",
-    "displayCapture": "captura de pantalla",
-    "display-capture": "captura de pantalla",
-    "midi": "dispositivos MIDI",
-    "midiSysex": "dispositivos MIDI (SysEx)",
-    "sensors": "sensores del dispositivo",
-    "accelerometer": "acelerómetro",
-    "gyroscope": "giroscopio",
-    "magnetometer": "magnetómetro",
-    "ambient-light-sensor": "sensor de luz",
-    "backgroundSync": "sincronización en segundo plano",
-    "background-sync": "sincronización en segundo plano",
-    "periodicBackgroundSync": "sincronización periódica",
-    "backgroundFetch": "descarga en segundo plano",
-    "idleDetection": "detección de inactividad",
-    "idle-detection": "detección de inactividad",
-    "wakeLockScreen": "mantener pantalla activa",
-    "wakeLockSystem": "mantener sistema activo",
-    "screen-wake-lock": "mantener pantalla activa",
-    "storageAccess": "acceso a cookies entre sitios",
-    "topLevelStorageAccess": "acceso a cookies entre sitios",
-    "storage-access": "acceso a cookies entre sitios",
-    "durableStorage": "almacenamiento persistente",
-    "persistent-storage": "almacenamiento persistente",
-    "localFonts": "fuentes locales del sistema",
-    "local-fonts": "fuentes locales del sistema",
-    "windowManagement": "gestión de ventanas y pantallas",
-    "window-placement": "gestión de ventanas y pantallas",
-    "paymentHandler": "pagos",
-    "protectedMediaIdentifier": "contenido protegido (DRM)",
-    "ProtectedMediaIdentifier": "contenido protegido (DRM)",
-    "capturedSurfaceControl": "control de ventana/pestaña capturada",
-    "speakerSelection": "selección de altavoces",
-    "speaker-selection": "selección de altavoces",
-    "keyboardLock": "bloqueo de teclado",
-    "pointerLock": "bloqueo del ratón",
-    "handTracking": "seguimiento de manos (VR/AR)",
-    "vr": "realidad virtual (VR)",
-    "ar": "realidad aumentada (AR)",
-    "localNetworkAccess": "acceso a la red local",
-    "webPrinting": "impresión directa",
-    "smartCard": "tarjeta inteligente",
+    "videoCapture": "camera",
+    "camera": "camera",
+    "audioCapture": "microphone",
+    "microphone": "microphone",
+    "geolocation": "location (GPS)",
+    "notifications": "notifications",
+    "clipboardReadWrite": "read and write clipboard",
+    "clipboard-read": "read clipboard",
+    "clipboardSanitizedWrite": "write clipboard",
+    "clipboard-write": "write clipboard",
+    "displayCapture": "screen capture",
+    "display-capture": "screen capture",
+    "midi": "MIDI devices",
+    "midiSysex": "MIDI devices (SysEx)",
+    "sensors": "device sensors",
+    "accelerometer": "accelerometer",
+    "gyroscope": "gyroscope",
+    "magnetometer": "magnetometer",
+    "ambient-light-sensor": "light sensor",
+    "backgroundSync": "background sync",
+    "background-sync": "background sync",
+    "periodicBackgroundSync": "periodic background sync",
+    "backgroundFetch": "background fetch",
+    "idleDetection": "idle detection",
+    "idle-detection": "idle detection",
+    "wakeLockScreen": "keep screen awake",
+    "wakeLockSystem": "keep system awake",
+    "screen-wake-lock": "keep screen awake",
+    "storageAccess": "cross-site cookie access",
+    "topLevelStorageAccess": "cross-site cookie access",
+    "storage-access": "cross-site cookie access",
+    "durableStorage": "persistent storage",
+    "persistent-storage": "persistent storage",
+    "localFonts": "local system fonts",
+    "local-fonts": "local system fonts",
+    "windowManagement": "window and screen management",
+    "window-placement": "window and screen management",
+    "paymentHandler": "payments",
+    "protectedMediaIdentifier": "protected content (DRM)",
+    "ProtectedMediaIdentifier": "protected content (DRM)",
+    "capturedSurfaceControl": "control of captured window/tab",
+    "speakerSelection": "speaker selection",
+    "speaker-selection": "speaker selection",
+    "keyboardLock": "keyboard lock",
+    "pointerLock": "pointer lock",
+    "handTracking": "hand tracking (VR/AR)",
+    "vr": "virtual reality (VR)",
+    "ar": "augmented reality (AR)",
+    "localNetworkAccess": "local network access",
+    "webPrinting": "direct printing",
+    "smartCard": "smart card",
 }
 SETTING_VERBS = {
-    "granted": "Otorgar",
-    "denied": "Denegar",
-    "prompt": "Restablecer (preguntar)",
+    "granted": "Grant",
+    "denied": "Deny",
+    "prompt": "Reset (ask)",
 }
 
 
@@ -86,21 +86,21 @@ def fmt_perm(item):
     raw_name = (item.get("name") if isinstance(item, dict) else item) or "?"
     raw_name = str(raw_name)
     es = PERM_NAMES.get(raw_name)
-    return f"{es} ({raw_name})" if es else raw_name
+    return f"{es} ({raw_name})" if es and es != raw_name else raw_name
 
 
 def describe_permissions():
-    origin = f" en {g('origin')}" if g("origin") else ""
+    origin = f" on {g('origin')}" if g("origin") else ""
     if method == "Browser.grantPermissions":
         perms = g("permissions")
         items = [fmt_perm(x) for x in perms] if isinstance(perms, list) and perms else []
-        lista = ", ".join(items) if items else "sin especificar"
-        return f"Otorgar permiso de: {lista}{origin}"
+        lista = ", ".join(items) if items else "unspecified"
+        return f"Grant permission for: {lista}{origin}"
     if method == "Browser.setPermission":
         perm = fmt_perm(g("permission") or "?")
-        verb = SETTING_VERBS.get(str(g("setting") or "granted"), f"Configurar ({g('setting')})")
-        return f"{verb} permiso de: {perm}{origin}"
-    return f"Restablecer permisos del navegador{origin}"
+        verb = SETTING_VERBS.get(str(g("setting") or "granted"), f"Set ({g('setting')})")
+        return f"{verb} permission for: {perm}{origin}"
+    return f"Reset browser permissions{origin}"
 
 
 files = g("files") if isinstance(g("files"), list) else []
@@ -110,63 +110,63 @@ geo_extra = f" ({g('latitude')}, {g('longitude')})" if g("latitude") is not None
 
 # Método → (qué hace, riesgo). Frases cortas, en lenguaje llano.
 KNOWN = {
-    "Page.navigate": (f"Abrir {g('url', 'una dirección')}", M),
-    "Page.reload": ("Recargar la página", M),
-    "Page.createIsolatedWorld": ("Preparar un espacio aislado para ejecutar código", M),
-    "Page.addScriptToEvaluateOnNewDocument": ("Inyectar código en cada página que se abra", A),
-    "Page.captureScreenshot": ("Capturar la pantalla", B),
-    "Page.getResourceTree": ("Leer la lista de recursos de la página", B),
-    "Runtime.evaluate": ("Ejecutar código en la página", A),
-    "Runtime.callFunctionOn": ("Ejecutar código en la página", A),
-    "Runtime.addBinding": ("Permitir que la página avise al modelo", B),
-    "Runtime.getIsolateId": ("Leer un identificador interno", B),
-    "Input.dispatchMouseEvent": (f"Usar el ratón ({g('type', '?')})", M),
-    "Input.dispatchKeyEvent": (f"Pulsar una tecla ({g('key') or g('text') or '?'})", M),
-    "Input.insertText": (f"Escribir «{g('text', '')}»", M),
-    "Target.createTarget": ("Abrir una pestaña nueva", B),
-    "Target.closeTarget": ("Cerrar una pestaña", M),
-    "Target.getDevToolsTarget": ("Leer información de las pestañas", B),
-    "Storage.getStorageKey": ("Leer el identificador de almacenamiento del sitio", B),
-    "Network.setAttachDebugStack": ("Guardar de dónde sale cada petición", B),
-    "Log.startViolationsReport": ("Avisar de malas prácticas en la consola", B),
-    "Autofill.setAddresses": ("Cargar direcciones de prueba para autocompletar", B),
-    "DOM.resolveNode": ("Localizar un elemento de la página", B),
-    "Accessibility.queryAXTree": ("Buscar elementos por accesibilidad", B),
+    "Page.navigate": (f"Open {g('url', 'an address')}", M),
+    "Page.reload": ("Reload the page", M),
+    "Page.createIsolatedWorld": ("Prepare an isolated world to run code", M),
+    "Page.addScriptToEvaluateOnNewDocument": ("Inject code into every page that opens", A),
+    "Page.captureScreenshot": ("Take a screenshot", B),
+    "Page.getResourceTree": ("Read the page's resource list", B),
+    "Runtime.evaluate": ("Run code in the page", A),
+    "Runtime.callFunctionOn": ("Run code in the page", A),
+    "Runtime.addBinding": ("Let the page notify the model", B),
+    "Runtime.getIsolateId": ("Read an internal identifier", B),
+    "Input.dispatchMouseEvent": (f"Use the mouse ({g('type', '?')})", M),
+    "Input.dispatchKeyEvent": (f"Press a key ({g('key') or g('text') or '?'})", M),
+    "Input.insertText": (f"Type «{g('text', '')}»", M),
+    "Target.createTarget": ("Open a new tab", B),
+    "Target.closeTarget": ("Close a tab", M),
+    "Target.getDevToolsTarget": ("Read tab information", B),
+    "Storage.getStorageKey": ("Read the site's storage key", B),
+    "Network.setAttachDebugStack": ("Record where each request comes from", B),
+    "Log.startViolationsReport": ("Report bad practices in the console", B),
+    "Autofill.setAddresses": ("Load test addresses for autofill", B),
+    "DOM.resolveNode": ("Locate an element on the page", B),
+    "Accessibility.queryAXTree": ("Find elements via accessibility", B),
     "Browser.grantPermissions": (describe_permissions(), A),
     "Browser.setPermission": (describe_permissions(), A),
     "Browser.resetPermissions": (describe_permissions(), M),
-    "Browser.setDownloadBehavior": (f"Configurar descarga de archivos{f' ({dl_extra})' if dl_extra else ''}", A),
-    "Page.setDownloadBehavior": (f"Configurar descarga de archivos{f' ({dl_extra})' if dl_extra else ''}", A),
-    "Page.handleFileChooser": ("Seleccionar archivos locales del disco", A),
-    "DOM.setFileInputFiles": (f"Subir archivos locales: {files_str}" if files_str else "Subir archivos locales a la página", A),
-    "Emulation.setGeolocationOverride": (f"Simular ubicación geográfica GPS{geo_extra}", A),
-    "Security.setIgnoreCertificateErrors": ("Ignorar errores de certificado TLS/HTTPS", A),
-    "Security.setOverrideCertificateErrors": ("Interceptar errores de certificado TLS/HTTPS", A),
-    "Security.handleCertificateError": ("Aceptar o rechazar un certificado TLS inválido", A),
-    "Network.getCookies": ("Leer las cookies de sesión", A),
-    "Network.getAllCookies": ("Leer todas las cookies del navegador", A),
+    "Browser.setDownloadBehavior": (f"Configure file downloads{f' ({dl_extra})' if dl_extra else ''}", A),
+    "Page.setDownloadBehavior": (f"Configure file downloads{f' ({dl_extra})' if dl_extra else ''}", A),
+    "Page.handleFileChooser": ("Select local files from disk", A),
+    "DOM.setFileInputFiles": (f"Upload local files: {files_str}" if files_str else "Upload local files to the page", A),
+    "Emulation.setGeolocationOverride": (f"Simulate GPS location{geo_extra}", A),
+    "Security.setIgnoreCertificateErrors": ("Ignore TLS/HTTPS certificate errors", A),
+    "Security.setOverrideCertificateErrors": ("Intercept TLS/HTTPS certificate errors", A),
+    "Security.handleCertificateError": ("Accept or reject an invalid TLS certificate", A),
+    "Network.getCookies": ("Read session cookies", A),
+    "Network.getAllCookies": ("Read all browser cookies", A),
 }
 if method in KNOWN:
     what, risk = KNOWN[method]
 elif dom in ("DeviceAccess", "BluetoothEmulation", "WebAuthn", "FedCm"):
-    what, risk = (f"Acceder a dispositivos o credenciales ({dom})", A)
+    what, risk = (f"Access devices or credentials ({dom})", A)
 elif dom == "Fetch" and name != "disable":
-    what, risk = ("Interceptar o modificar tráfico de red", A)
+    what, risk = ("Intercept or modify network traffic", A)
 elif dom in ("Storage", "DOMStorage", "IndexedDB") or "Cookie" in name or method.startswith(("Network.clear", "Network.delete")):
-    what, risk = ("Leer, modificar o borrar cookies/datos del sitio", A)
+    what, risk = ("Read, modify or delete site cookies/data", A)
 elif name in ("enable", "disable"):
-    what, risk = (f"{'Activar' if name == 'enable' else 'Desactivar'} la observación de {dom}", B)
+    what, risk = (f"{'Enable' if name == 'enable' else 'Disable'} {dom} monitoring", B)
 elif dom == "Debugger" and name.startswith("set"):
-    what, risk = ("Ajustar el depurador", B)
+    what, risk = ("Adjust the debugger", B)
 elif name.startswith(("get", "query", "describe", "resolve")):
-    what, risk = ("Leer información", B)
+    what, risk = ("Read information", B)
 elif dom == "Emulation":
-    what, risk = ("Simular otro dispositivo, red o ubicación", B)
+    what, risk = ("Simulate another device, network or location", B)
 elif method.startswith("Network.set"):
-    what, risk = ("Cambiar cómo funciona la red", M)
+    what, risk = ("Change how the network behaves", M)
 else:
-    what, risk = (f"Acción no catalogada de {dom}", "?")
-out = [what, f"Riesgo {risk} · {inst}"]
+    what, risk = (f"Uncatalogued {dom} action", "?")
+out = [what, f"Risk {risk} · {inst}"]
 # Solo se muestran los parámetros que aportan (código, texto, coordenadas…), nunca "{}".
 if p is None:
     out.append(raw[:120])
@@ -190,7 +190,7 @@ case "$timeout" in ''|*[!0-9]*) timeout=120 ;; esac
 give_up=$((10#$timeout - 5))
 [ "$give_up" -ge 5 ] || give_up=5
 
-script="set r to display dialog \"$text\" with title \"browser-handler\" buttons {\"N — denegar\", \"Y — esta vez\", \"A — siempre\"} default button 1 with icon caution giving up after $give_up
+script="set r to display dialog \"$text\" with title \"browser-handler\" buttons {\"N — deny\", \"Y — this time\", \"A — always\"} default button 1 with icon caution giving up after $give_up
 if gave up of r then return \"N\"
 return text 1 of (button returned of r)"
 
@@ -206,7 +206,7 @@ elif [ "$(uname)" = Darwin ]; then
 else
   # Linux: zenity. Aceptar = Y, Cancelar/cerrar/timeout = N, botón extra = A.
   out="$(zenity --question --title=browser-handler --text="$(printf '%s' "$plain" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g')" \
-    --ok-label="Y — esta vez" --cancel-label="N — denegar" --extra-button="A — siempre" \
+    --ok-label="Y — this time" --cancel-label="N — deny" --extra-button="A — always" \
     --timeout="$give_up" 2>/dev/null)" && ans=Y || ans=N
   case "$out" in "A —"*) ans=A ;; esac
 fi

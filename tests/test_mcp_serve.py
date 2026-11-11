@@ -26,7 +26,7 @@ class McpEnv(Env):
         if log_files:
             end = time.time() + 15
             while time.time() < end and not self.instances():
-                if any("no arrancó" in f.read_text() or "ocupado" in f.read_text() for f in log_files):
+                if any("did not start" in f.read_text() or "in use" in f.read_text() for f in log_files):
                     break
                 time.sleep(0.1)
             time.sleep(0.5)
@@ -53,7 +53,7 @@ def test_arranca_en_segundo_plano_y_exec_npx(cli):
     assert cli.npx_calls() == [url(cli.base)]
     inst = cli.wait_instance("chrome")
     assert inst is not None and inst["port"] == cli.base
-    assert "no se identificó el agente" in (cli.state / "chrome.mcp-serve.log").read_text()
+    assert "agent not identified" in (cli.state / "chrome.mcp-serve.log").read_text()
 
 
 def test_version_sobreescribible(cli):
@@ -95,8 +95,8 @@ def test_sesion_sin_puertos(cli):
     p, rc, err = cli.agent()
     assert rc != 0
     used = " ".join(f"chrome.p{i}:{cli.base + 3 + i}" for i in range(7))
-    msg = (f"browser-handler: no quedan puertos para la sesión {p.pid} ({cli.base + 3}-{cli.base + 9} "
-           f"en uso: {used}); cerrar sesiones o liberar con browser-handler ports rm")
+    msg = (f"browser-handler: no ports left for session {p.pid} ({cli.base + 3}-{cli.base + 9} "
+           f"in use: {used}); close sessions or free one with browser-handler ports rm")
     assert msg in err
     assert msg in (cli.state / f"chrome.s{p.pid}.mcp-serve.log").read_text()
     assert cli.npx_calls() == []
@@ -130,7 +130,7 @@ def test_ya_corriendo_no_arranca_otra(cli):
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
     assert cli.npx_calls() == [url(cli.base)]
-    assert "activo" not in (cli.state / "chrome.mcp-serve.log").read_text()
+    assert "active" not in (cli.state / "chrome.mcp-serve.log").read_text()
     time.sleep(0.5)
     assert cli.instances()["chrome"]["pid"] == pid
 

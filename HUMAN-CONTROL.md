@@ -15,7 +15,7 @@ Claude Code ──stdio──▶ browser-handler mcp-serve ──exec──▶ c
                                                               ▼
                               browser-handler-proxy 127.0.0.1:<port> ══pipe══▶ browser (child)
                               ├─ log of every command
-                              ├─ pause → "humano al control"
+                              ├─ pause → "human in control (paused)"
                               ├─ whitelist → passes
                               └─ everything else → OS dialog: N / Y / A
 ```
@@ -34,7 +34,7 @@ Claude Code ──stdio──▶ browser-handler mcp-serve ──exec──▶ c
   its client and routes events by `sessionId`.
 - **Approval:** every command outside the whitelist opens an operating
   system dialog with the instance, the method and its parameters:
-  - **N** — denies; the model receives "denegado por el humano".
+  - **N** — denies; the model receives "denied by the human".
   - **Y** — approves this once.
   - **A** — always approves: adds the method to the whitelist.
   - No answer within 120 s: denies.
@@ -51,8 +51,8 @@ Claude Code ──stdio──▶ browser-handler mcp-serve ──exec──▶ c
   for the human arrives and `cancelled` if the client disconnects while
   waiting.
 - **Pause:** `browser-handler pause` / `resume` or the icon's toggle; while
-  paused every command, including whitelisted ones, receives "humano al
-  control". Global: it affects all instances.
+  paused every command, including whitelisted ones, receives "human in
+  control (paused)". Global: it affects all instances.
 - **Several profiles:** `browser-handler start [browser] --profile NAME`.
   Deterministic ports: chrome 9222, brave 9223, chromium 9224; each extra
   instance gets, once, the lowest free port in 9225–9231 and keeps it

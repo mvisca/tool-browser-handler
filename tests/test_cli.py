@@ -137,8 +137,8 @@ class Env:
         # El arranque en segundo plano de mcp-serve puede seguir en curso
         for f in self.state.glob("*.mcp-serve.log"):
             name = f.name[:-len(".mcp-serve.log")]
-            wait_for(lambda: name in self.instances() or "no arrancó" in f.read_text()
-                     or "ocupado" in f.read_text() or "no quedan" in f.read_text(), 3)
+            wait_for(lambda: name in self.instances() or "did not start" in f.read_text()
+                     or "in use" in f.read_text() or "no ports left" in f.read_text(), 3)
         self.note_pids()
         self.run("stop", "--all")
         # Solo procesos que arrancó este test (pids leídos del estado aislado) y que siguen siendo el proxy
@@ -222,7 +222,7 @@ def test_huerfano_se_borra(cli):
 def test_pause_resume(cli):
     cli.run("pause", check=True)
     assert (cli.state / "paused").exists()
-    assert "PAUSADO (humano al control)" in cli.run("status").stdout
+    assert "PAUSED (human in control)" in cli.run("status").stdout
     assert json.loads(cli.run("status", "--json").stdout)["paused"] is True
     cli.run("resume", check=True)
     assert not (cli.state / "paused").exists()
@@ -358,7 +358,7 @@ def test_sessions_cli(cli):
     (proj / "sid-1.jsonl").write_text('{"type":"agent-color","agentColor":"blue"}\n{"type":"user"}\n'
                                       '{"type":"agent-color","agentColor":"green"}\n')
 
-    assert "sesiones de Claude Code: 1" in cli.run("status").stdout
+    assert "Claude Code sessions: 1" in cli.run("status").stdout
     data = json.loads(cli.run("status", "--json").stdout)
     sessions = {s["id"]: s for s in data["sessions"]}
     assert set(sessions) == {"claude-test-id"}
@@ -480,21 +480,21 @@ def test_eleccion_de_navegador(cli):
     cli.env.pop("BROWSER_HANDLER")
     cli.env.update(BROWSER_HANDLER_INSTALLED="chrome brave", BROWSER_HANDLER_HABITUAL="chrome")
     r = cli.run("start")
-    assert r.returncode == 1 and "falta elegir el navegador" in r.stderr
-    assert "recomendado: brave (chrome es el habitual del usuario" in r.stderr
+    assert r.returncode == 1 and "the development browser has not been chosen" in r.stderr
+    assert "recommended: brave (chrome is the user's usual browser" in r.stderr
     d = json.loads(cli.run("status", "--json").stdout)
     assert (d["default"], d["recommended"], d["habitual"], d["installed"]) == ("", "brave", "chrome", ["chrome", "brave"])
     env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
     out = subprocess.run([str(CLI), "session-start"], env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
                          capture_output=True, text=True, timeout=30).stdout
-    assert "falta elegir el navegador" in out
-    assert "doctor" in cli.run("doctor").stdout and "FALLA falta elegir" in cli.run("doctor").stdout
+    assert "the development browser has not been chosen" in out
+    assert "doctor" in cli.run("doctor").stdout and "FAIL  the development browser has not been chosen" in cli.run("doctor").stdout
 
-    assert "no está instalado" in cli.run("use", "chromium").stderr
+    assert "is not installed" in cli.run("use", "chromium").stderr
     cli.run("use", "brave", check=True)
-    assert "por defecto: brave" in cli.run("use").stdout
+    assert "default: brave" in cli.run("use").stdout
     cli.env["BROWSER_HANDLER_INSTALLED"] = "chrome"
-    assert "brave ya no está instalado" in cli.run("start").stderr
+    assert "brave is no longer installed" in cli.run("start").stderr
 
     (cli.state / "browser").unlink()
     assert json.loads(cli.run("status", "--json").stdout)["default"] == "chrome"

@@ -36,9 +36,9 @@ STRICT_METHODS = {
 }
 STRICT_KEYWORDS = ("Cookie", "Credential", "Geolocation")
 
-PAUSED = "humano al control (pausa)"
-DENIED = "denegado por el humano"
-TIMEOUT = "sin respuesta del humano (timeout)"
+PAUSED = "human in control (paused)"
+DENIED = "denied by the human"
+TIMEOUT = "no answer from the human (timeout)"
 REASONS = {"paused": PAUSED, "N": DENIED, "timeout": TIMEOUT}
 
 
@@ -182,10 +182,10 @@ class Whitelist:
 
     def add(self, method):
         if not METHOD_RE.match(method or ""):
-            raise ValueError(f"método inválido: {method!r}")
+            raise ValueError(f"invalid method: {method!r}")
         ttl = self._ttl_for(method)
         if ttl == 0:
-            raise ValueError(f"método no persistible por seguridad: {method!r}")
+            raise ValueError(f"method cannot be persisted for security reasons: {method!r}")
         self._reload()
         if method in self._exact or (method.endswith("*") and method[:-1] in self._prefixes):
             return False
@@ -202,7 +202,7 @@ class Whitelist:
 
     def remove(self, method):
         if not METHOD_RE.match(method or ""):
-            raise ValueError(f"método inválido: {method!r}")
+            raise ValueError(f"invalid method: {method!r}")
         self._reload()
         if method not in self._exact and not (method.endswith("*") and method[:-1] in self._prefixes):
             return False

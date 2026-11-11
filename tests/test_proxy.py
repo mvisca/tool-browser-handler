@@ -203,7 +203,7 @@ async def test_aprobador_n_deniega_y_no_llega(make_proxy):
     try:
         r = await c.call(7, "Page.navigate", {"url": "x"}, sessionId="S-9")
         assert r == {"id": 7, "sessionId": "S-9",
-                     "error": {"code": -32000, "message": "browser-handler: denegado por el humano"}}
+                     "error": {"code": -32000, "message": "browser-handler: denied by the human"}}
         # Lo siguiente sí pasa: el navegador nunca vio el comando denegado (no hay respuesta suelta)
         r = await c.call(8, "DOM.getDocument")
         assert r["result"]["echo"] == "DOM.getDocument"
@@ -220,7 +220,7 @@ async def test_aprobador_colgado_timeout(make_proxy):
         t0 = time.monotonic()
         r = await c.call(1, "Page.navigate", {"url": "x"})
         assert time.monotonic() - t0 < 5
-        assert r["error"]["message"] == "browser-handler: sin respuesta del humano (timeout)"
+        assert r["error"]["message"] == "browser-handler: no answer from the human (timeout)"
     finally:
         await c.close()
     assert [l["decision"] for l in p.log_lines()] == ["requested", "timeout"]
@@ -232,7 +232,7 @@ async def test_pausa_y_resume(make_proxy, state_dir):
     c = await connect(p)
     try:
         r = await c.call(1, "DOM.getDocument")
-        assert r["error"]["message"] == "browser-handler: humano al control (pausa)"
+        assert r["error"]["message"] == "browser-handler: human in control (paused)"
         async with aiohttp.ClientSession() as s:
             async with s.get(p.base + "/_browser-handler/state") as resp:
                 st = await resp.json()
@@ -530,7 +530,7 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
             r = await c.call(1, "Target.getTargets")
             assert [t["targetId"] for t in r["result"]["targetInfos"]] == ["NT-2"]
             r = await c.call(2, "Target.closeTarget", {"targetId": "NT-1"})
-            assert "pestaña reservada" in r["error"]["message"]
+            assert "reserved tab" in r["error"]["message"]
             await c.call(3, "Test.emit", {"method": "Target.targetInfoChanged",
                                           "params": {"targetInfo": {"targetId": "NT-1"}}})
             await c.call(4, "Test.emit", {"method": "Target.targetInfoChanged",
@@ -569,7 +569,7 @@ async def test_pestana_de_sesion_oculta_tambien_su_target_tab(state_dir, tmp_pat
             r = await c.call(2, "Target.getTargets", {"filter": [{}]})
             assert sorted(t["targetId"] for t in r["result"]["targetInfos"]) == ["NT-2", "TAB-2"]
             r = await c.call(3, "Target.closeTarget", {"targetId": "TAB-1"})
-            assert "pestaña reservada" in r["error"]["message"]
+            assert "reserved tab" in r["error"]["message"]
         finally:
             await c.close()
     finally:

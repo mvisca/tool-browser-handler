@@ -59,7 +59,7 @@ browser-handler clean [name]                      # deletes that profile, or all
 browser-handler ports [list|add I P|rm I]         # port registry
 browser-handler sessions                          # registered Claude Code sessions
 browser-handler mcp [on|off] [dir] [--instance N] # browser MCP in a project
-browser-handler doctor [--instance N]             # read-only diagnostics (OK/FALLA/AVISO)
+browser-handler doctor [--instance N]             # read-only diagnostics (OK/FAIL/WARN)
 browser-handler --help                            # full help
 ```
 
@@ -89,8 +89,8 @@ the action log, `~/.claude.json` and the cwd's `.mcp.json`; it does not run
   `/json/version` in ≤ 2 s, pause, pending approvals (with the method),
   `requested` requests without a decision in the log, MCP registered in the
   cwd and icon running.
-- `OK` fine · `FALLA … → <action>` what to do · `AVISO` informational.
-- Exits with 1 if there is any `FALLA`; otherwise, with 0.
+- `OK` fine · `FAIL … → <action>` what to do · `WARN` informational.
+- Exits with 1 if there is any `FAIL`; otherwise, with 0.
 
 ## Instances and profiles
 
@@ -107,8 +107,8 @@ Instance = browser + profile. `start chrome` uses the `default` profile
   9225–9231. When the session closes it is stopped, its profile is deleted
   and its port is released.
 - Up to 7 sessions at once (minus the ports taken by named profiles).
-  Without a free port, `mcp-serve` fails with `no quedan puertos para la
-  sesión <pid> …` on stderr and in its log.
+  Without a free port, `mcp-serve` fails with `no ports left for
+  session <pid> …` on stderr and in its log.
 - Session instances whose agent is no longer alive (orphans) are collected
   in `mcp-serve`, `start`, `status` and when a session closes. In addition,
   the proxy checks every 5 s that the owning agent is still alive: if it died
@@ -163,12 +163,12 @@ browser-handler ports rm chrome.admin      # not the fixed ones nor a running in
 
 Every command from the model to the browser goes through the proxy:
 
-1. **Pause** active → rejected ("humano al control"), including whitelisted
+1. **Pause** active → rejected ("human in control (paused)"), including whitelisted
    ones.
 2. Method in the **whitelist** → passes.
 3. Everything else → system dialog with the instance, the method and its
    parameters:
-   - **N** — denies; the model receives "denegado por el humano".
+   - **N** — denies; the model receives "denied by the human".
    - **Y** — approves this once.
    - **A** — always approves: adds the method to the whitelist.
    - No answer within 120 s: denies.
@@ -205,9 +205,9 @@ instance, client, method, parameters (summarized) and decision:
 
 ## Pause
 
-`browser-handler pause` or "Pausar al modelo" in the icon. While paused,
-every command receives "humano al control" and the human uses the browser
-window. `resume` (or "Reanudar al modelo") lets commands through again. The
+`browser-handler pause` or "Pause the model" in the icon. While paused,
+every command receives "human in control (paused)" and the human uses the browser
+window. `resume` (or "Resume the model") lets commands through again. The
 pause is global: it affects all instances.
 
 ## Icon
@@ -217,16 +217,16 @@ pause is global: it affects all instances.
 | Dim ladybug | No debugging port open |
 | Ladybug + `:9222 :9225` | Active instances (and other debugging ports on loopback) |
 | `⏳N` | N pending approvals |
-| Pause + `PAUSA` | Model paused |
-| Triangle + `EXPUESTO` | Some browser (own or foreign) listens outside `127.0.0.1` |
+| Pause + `PAUSED` | Model paused |
+| Triangle + `EXPOSED` | Some browser (own or foreign) listens outside `127.0.0.1` |
 
 The menu shows one line per Claude Code session, with its name, color and
 project; if it has a browser, also its port, tabs and pending approvals, and a
 submenu with the tabs (choosing one brings that browser and tab to the front)
-and Detener. Instances without a live session follow. It also shows other
+and Stop. Instances without a live session follow. It also shows other
 browsers with a debugging port and the profiles that belong to no live session,
-with their size, and offers Iniciar (per browser), Pausar/Reanudar,
-Limpiar perfiles (with confirmation), Ver acciones and Ver log.
+with their size, and offers Start (per browser), Pause/Resume the model,
+Clean profiles (with confirmation), View actions and View log.
 
 ## MCP
 

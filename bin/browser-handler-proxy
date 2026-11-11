@@ -42,7 +42,7 @@ OWNER_PATH = "/_browser-handler/owner"
 OWNER_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="60">
 <title>{name}</title></head><body style="font-family:Arial,sans-serif;margin:3em">
 <h1 id="n" style="font-family:Arial,sans-serif">{name}</h1>
-<p style="color:#666">Navegador de la sesión <b id="n2">{name}</b> · instancia {instance} · pid {pid}</p>
+<p style="color:#666">Browser of session <b id="n2">{name}</b> · instance {instance} · pid {pid}</p>
 <script>setInterval(async()=>{{try{{const r=await fetch("{path}.json");const j=await r.json();
 for(const id of["n","n2"])document.getElementById(id).textContent=j.name;document.title=j.name}}catch(e){{}}}},{poll});</script>
 </body></html>
@@ -225,7 +225,7 @@ class Proxy:
             for tid in initial:
                 await self.internal("Target.closeTarget", {"targetId": tid})
         except (RuntimeError, ConnectionError, asyncio.TimeoutError) as e:
-            print(f"browser-handler-proxy: pestaña de sesión no creada ({e})", file=sys.stderr)
+            print(f"browser-handler-proxy: session tab not created ({e})", file=sys.stderr)
 
     async def read_pipe(self, reader):
         try:
@@ -247,7 +247,7 @@ class Proxy:
 
     def pipe_send(self, msg):
         if self.wtransport.is_closing():
-            raise ConnectionError("pipe cerrado")
+            raise ConnectionError("pipe closed")
         self.wtransport.write(json.dumps(msg).encode() + b"\0")
 
     async def internal(self, method, params=None, timeout=10):
@@ -376,7 +376,7 @@ class Proxy:
             sid = msg.get("sessionId")
             params = msg.get("params") or {}
             if self.owner_tid and (params.get("targetId") in self.hidden_tids or sid in self.hidden_sids):
-                client.send(error_msg(cid, "pestaña reservada (nombre de la sesión)", sid))
+                client.send(error_msg(cid, "reserved tab (session name)", sid))
                 return
             reason = await self.gate.check(client.name, method, params)
             if prev is not None:
@@ -419,7 +419,7 @@ class Proxy:
             return
         if not isinstance(msg.get("method"), str) or "id" not in msg:
             if "id" in msg:
-                client.send({"id": msg["id"], "error": {"code": -32600, "message": "browser-handler: mensaje inválido"}})
+                client.send({"id": msg["id"], "error": {"code": -32600, "message": "browser-handler: invalid message"}})
             return
         done = asyncio.get_running_loop().create_future()
         prev, client.last_done = client.last_done, done
@@ -472,10 +472,10 @@ class Proxy:
     async def guard(self, request, handler):
         host = request.headers.get("Host", "")
         if host not in (f"127.0.0.1:{self.port}", f"localhost:{self.port}"):
-            return web.Response(status=403, text="host no permitido\n")
+            return web.Response(status=403, text="host not allowed\n")
         origin = request.headers.get("Origin")
         if origin is not None and not ORIGIN_RE.match(origin):
-            return web.Response(status=403, text="origin no permitido\n")
+            return web.Response(status=403, text="origin not allowed\n")
         return await handler(request)
 
     async def json_version(self, request):
@@ -601,7 +601,7 @@ class Proxy:
         try:
             await site.start()
         except OSError as e:
-            print(f"browser-handler-proxy: puerto {self.port} ocupado ({e})", file=sys.stderr)
+            print(f"browser-handler-proxy: port {self.port} in use ({e})", file=sys.stderr)
             await runner.cleanup()
             return 3
 
@@ -617,7 +617,7 @@ class Proxy:
             if not ready.done() or ready.exception() is not None:
                 ready.cancel()
                 if not self.signaled:
-                    print("browser-handler-proxy: el navegador no respondió", file=sys.stderr)
+                    print("browser-handler-proxy: the browser did not respond", file=sys.stderr)
                     self.exit_code = 1
             else:
                 if self.owner_pid:

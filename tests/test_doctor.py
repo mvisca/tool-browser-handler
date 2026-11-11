@@ -58,9 +58,9 @@ def test_todo_ok(cli):
     r = cli.doctor()
     assert r.returncode == 0, r.stdout + r.stderr
     assert "chrome" in r.stdout.splitlines()[0]
-    assert lines(r, "FALLA") == []
+    assert lines(r, "FAIL") == []
     oks = "\n".join(lines(r, "OK"))
-    for que in ("navegador", "npx", "proxy", "/json/version", "pausa", "pendientes", "MCP", "icono"):
+    for que in ("browser", "npx", "proxy", "/json/version", "paused", "pending", "MCP", "icon"):
         assert que in oks, (que, r.stdout)
     # Sin `claude mcp …`: podría lanzar mcp-serve
     assert not cli.claude_log.exists()
@@ -70,7 +70,7 @@ def test_todo_ok(cli):
 def test_proxy_caido_falla_con_accion(cli):
     r = cli.doctor()
     assert r.returncode == 1
-    falla = lines(r, "FALLA")
+    falla = lines(r, "FAIL")
     assert any("proxy" in l and "→" in l and "browser-handler start chrome" in l for l in falla), r.stdout
     # Solo lectura: no deja nada en el estado
     assert list(cli.state.iterdir()) == []
@@ -83,7 +83,7 @@ def test_instancia_explicita(cli):
     assert "chrome.admin" in r.stdout.splitlines()[0]
     r = cli.doctor("--instance", "chrome.otro")
     assert r.returncode == 1
-    assert any("browser-handler start chrome --profile otro" in l for l in lines(r, "FALLA")), r.stdout
+    assert any("browser-handler start chrome --profile otro" in l for l in lines(r, "FAIL")), r.stdout
     assert cli.doctor("--instance", "Mal/nombre").returncode != 0
 
 
@@ -101,7 +101,7 @@ def test_pausa_falla(cli):
     cli.run("pause", check=True)
     r = cli.doctor()
     assert r.returncode == 1
-    assert any("pausa" in l and "browser-handler resume" in l for l in lines(r, "FALLA")), r.stdout
+    assert any("pause" in l and "browser-handler resume" in l for l in lines(r, "FAIL")), r.stdout
 
 
 def test_pendiente_muestra_el_metodo(cli):
@@ -121,8 +121,8 @@ def test_pendiente_muestra_el_metodo(cli):
 
     r = asyncio.run(main())
     assert r.returncode == 1
-    falla = lines(r, "FALLA")
-    assert any("Page.navigate" in l and "responder el diálogo de aprobación" in l for l in falla), r.stdout
+    falla = lines(r, "FAIL")
+    assert any("Page.navigate" in l and "answer the approval dialog" in l for l in falla), r.stdout
 
 
 def test_requested_sin_decision_en_el_log(cli):
@@ -146,7 +146,7 @@ def test_mcp_registro_leido_de_los_ficheros(cli):
     cli.register({"otro": {}})
     r = cli.doctor()
     assert r.returncode == 1
-    assert any("MCP" in l and "browser-handler mcp on" in l for l in lines(r, "FALLA")), r.stdout
+    assert any("MCP" in l and "browser-handler mcp on" in l for l in lines(r, "FAIL")), r.stdout
     # Servidor con instancia explícita en .mcp.json del proyecto: OK con su nombre
     (cli.project / ".mcp.json").write_text(json.dumps({"mcpServers": {"browser-handler-chrome-admin": {}}}))
     r = cli.doctor()
@@ -157,11 +157,11 @@ def test_mcp_registro_leido_de_los_ficheros(cli):
     cli.claude_json.unlink()
     r = cli.doctor()
     assert r.returncode == 0, r.stdout
-    assert any("claude.json" in l for l in lines(r, "AVISO")), r.stdout
+    assert any("claude.json" in l for l in lines(r, "WARN")), r.stdout
     cli.claude_json.write_text("{no es json")
     r = cli.doctor()
     assert r.returncode == 0, r.stdout
-    assert any("claude.json" in l for l in lines(r, "AVISO")), r.stdout
+    assert any("claude.json" in l for l in lines(r, "WARN")), r.stdout
     assert not cli.claude_log.exists()
 
 
@@ -170,4 +170,4 @@ def test_icono_caido(cli):
     cli.fake("launchctl", "exit 113\n")
     r = cli.doctor()
     assert r.returncode == 1
-    assert any("icono" in l and "kickstart" in l for l in lines(r, "FALLA")), r.stdout
+    assert any("icon" in l and "kickstart" in l for l in lines(r, "FAIL")), r.stdout

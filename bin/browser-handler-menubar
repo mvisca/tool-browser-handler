@@ -1,11 +1,11 @@
 """Icono de browser-handler en la barra de menús de macOS (PyObjC). Lo arranca el LaunchAgent de install.sh.
 
 Barra:  icono atenuado = ningún puerto de depuración abierto · icono + " :9222 :9223" = instancias activas (puertos)
-        " ⏳N" = N comandos esperando aprobación · pausa + " PAUSA" = humano al control
-        triángulo + "EXPUESTO" = algún navegador escucha fuera de loopback (propio o ajeno; prioridad máxima)
-Menú:   una fila por instancia (submenú Detener), otros navegadores con puerto abierto, sesiones de Claude Code,
-        perfiles guardados, Iniciar (instancia por defecto de cada navegador), Pausar / Reanudar al modelo
-        (sin confirmación: es la vía humana), Limpiar perfiles (submenú de confirmación), ver acciones, ver log, salir.
+        " ⏳N" = N comandos esperando aprobación · pausa + " PAUSED" = humano al control
+        triángulo + "EXPOSED" = algún navegador escucha fuera de loopback (propio o ajeno; prioridad máxima)
+Menú:   una fila por instancia (submenú Stop), otros navegadores con puerto abierto, sesiones de Claude Code,
+        perfiles guardados, Start (instancia por defecto de cada navegador), Pause / Resume the model
+        (sin confirmación: es la vía humana), Clean profiles (submenú de confirmación), View actions, View log, Quit icon.
 Fuente única de verdad: `browser-handler status --json`, consultado cada POLL segundos.
 La lógica (title_for, menu_model) es pura y se prueba sin PyObjC (tests/test_menubar.py).
 """
@@ -61,8 +61,9 @@ def pending_count(s):
     return sum(len(i.get("pending") or []) for i in s.get("instances", []))
 
 
-def plural(n, word):
-    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+def plural(n, word, many=None):
+    """English plural: "1 tab", "2 tabs"; many= for irregular plurals."""
+    return f"{n} {word}" if n == 1 else f"{n} {many or word + 's'}"
 
 
 def title_for(s):
@@ -72,11 +73,11 @@ def title_for(s):
     insts, others = s.get("instances", []), s.get("others", [])
     active = bool(insts or others)
     if s.get("exposed"):
-        return "exclamationmark.triangle.fill", " EXPUESTO", False
+        return "exclamationmark.triangle.fill", " EXPOSED", False
     n = pending_count(s)
     wait = f" ⏳{n}" if n else ""
     if s.get("paused"):
-        return "pause.circle.fill", " PAUSA" + wait, False
+        return "pause.circle.fill", " PAUSED" + wait, False
     if active:
         ports = [str(i["port"]) for i in insts] + [o["addr"].rpartition(":")[2] for o in others]
         return "ladybug.fill", " :" + " :".join(dict.fromkeys(ports)) + wait, False
@@ -104,7 +105,7 @@ def owner_pid(name):
 
 def with_pending(t, i):
     n = len(i.get("pending") or [])
-    return t + (f" · {plural(n, 'pendiente')}" if n else "")
+    return t + (f" · {n} pending" if n else "")
 
 
 def session_title(x, i=None):
@@ -112,19 +113,19 @@ def session_title(x, i=None):
     name = f"{x['name']} · " if x.get("name") else ""
     t = f"{dot(x.get('color'))}{name}{Path(x['cwd']).name or x['cwd']}"
     if i is None:
-        return t + " · sin navegador"
-    return with_pending(f"{t} · :{i['port']} · {plural(i['tabs'], 'pestaña')}", i)
+        return t + " · no browser"
+    return with_pending(f"{t} · :{i['port']} · {plural(i['tabs'], 'tab')}", i)
 
 
 def instance_title(i):
-    return with_pending(f"{i['name']} · :{i['port']} · {plural(i['tabs'], 'pestaña')}", i)
+    return with_pending(f"{i['name']} · :{i['port']} · {plural(i['tabs'], 'tab')}", i)
 
 
 def tabs_menu(i):
     """Pestañas de la instancia: elegir una la pone al frente en su navegador."""
     out = []
     for p in i.get("pages") or []:
-        t = (p.get("title") or p.get("url") or "(sin título)").strip()
+        t = (p.get("title") or p.get("url") or "(untitled)").strip()
         out.append(item(t if len(t) <= 60 else t[:59] + "…", "focus:", (i["port"], p["id"], i.get("browser_pid"))))
     return out + [SEP] if out else out
 
@@ -132,7 +133,7 @@ def tabs_menu(i):
 def menu_model(s, busy=False):
     """Lista de items del menú: dicts de item() o SEP."""
     if s is None:
-        return [item("browser-handler: no se pudo leer el estado"), SEP, item("Salir", "quit:")]
+        return [item("browser-handler: could not read the state"), SEP, item("Quit", "quit:")]
     m = []
     insts = s.get("instances", [])
     sessions = s.get("sessions", [])
@@ -140,9 +141,9 @@ def menu_model(s, busy=False):
     live = {x["pid"] for x in sessions}
 
     def add_instance(title, i, color=None):
-        m.append(item(title, sub=None if busy else tabs_menu(i) + [item("Detener", "stop:", i["name"])], color=color))
+        m.append(item(title, sub=None if busy else tabs_menu(i) + [item("Stop", "stop:", i["name"])], color=color))
         for p in i.get("pending") or []:
-            m.append(item(f"   esperando aprobación: {p['method']}"))
+            m.append(item(f"   waiting for approval: {p['method']}"))
 
     # Una línea por sesión (primero las que tienen navegador); después las instancias sin sesión viva
     for x in sorted(sessions, key=lambda x: x["pid"] not in by_owner):
@@ -155,51 +156,51 @@ def menu_model(s, busy=False):
         if owner_pid(i["name"]) not in live:
             add_instance(instance_title(i), i)
     if not sessions and not insts:
-        m.append(item(f"browser-handler parado (puerto {s['port']})"))
+        m.append(item(f"browser-handler stopped (port {s['port']})"))
     if s.get("paused"):
-        m.append(item("PAUSA: el modelo no puede actuar"))
+        m.append(item("PAUSED: the model cannot act"))
     others = s.get("others", [])
     if others:
-        m += [SEP, item("Otros con puerto de depuración")]
+        m += [SEP, item("Others with a debugging port")]
         for o in others:
-            mark = "⚠ EXPUESTO · " if o["exposed"] else ""
+            mark = "⚠ EXPOSED · " if o["exposed"] else ""
             m.append(item(f"   {mark}{o['name']} · pid {o['pid']} · {o['addr']}"))
     profiles = s.get("profiles", [])
     # Los perfiles de una sesión viva ya se ven en su línea: aquí solo los de nombre y los sin sesión
     loose = [p for p in profiles if owner_pid(p["name"]) not in live]
     if loose:
-        m += [SEP, item(f"Perfiles guardados: {len(loose)} · {sum(p['kb'] for p in loose) // 1024} MB")]
+        m += [SEP, item(f"Saved profiles: {len(loose)} · {sum(p['kb'] for p in loose) // 1024} MB")]
         for p in loose:
             m.append(item(f"   {p['name']} · {p['kb'] // 1024} MB"))
     m.append(SEP)
     if busy:
-        m.append(item("Trabajando…"))
+        m.append(item("Working…"))
     else:
         running = {i["name"] for i in insts}
         installed = s.get("installed", [])
         if not installed:
-            m.append(item("Ningún navegador soportado instalado"))
+            m.append(item("No supported browser installed"))
         else:
-            sub = [item(b.capitalize() + ("  (por defecto)" if b == s.get("default") else ""), "start:", b)
+            sub = [item(b.capitalize() + ("  (default)" if b == s.get("default") else ""), "start:", b)
                    for b in installed if b not in running]
             if sub:
-                m.append(item("Iniciar", sub=sub))
-            m.append(item("Navegador por defecto" + ("" if s.get("default") else ": sin elegir"), sub=[
+                m.append(item("Start", sub=sub))
+            m.append(item("Default browser" + ("" if s.get("default") else ": not chosen"), sub=[
                 item(b.capitalize() + ("  ✓" if b == s.get("default") else "")
-                     + ("  (recomendado)" if b == s.get("recommended") else "")
-                     + ("  (tu navegador habitual)" if b == s.get("habitual") else ""), "use:", b)
+                     + ("  (recommended)" if b == s.get("recommended") else "")
+                     + ("  (your usual browser)" if b == s.get("habitual") else ""), "use:", b)
                 for b in installed]))
         if s.get("paused"):
-            m.append(item("Reanudar al modelo", "resume:"))
+            m.append(item("Resume the model", "resume:"))
         else:
-            m.append(item("Pausar al modelo", "pause:"))
+            m.append(item("Pause the model", "pause:"))
         if profiles:
-            m.append(item("Limpiar perfiles", sub=[
-                item("Confirmar: borrar todos" + (" (cierra el navegador)" if insts else ""), "clean:", None)] +
-                [item(f"Solo {p['name']}", "clean:", p["name"]) for p in profiles]))
-    m.append(item("Ver acciones", "actions:", enabled=actions_file().exists()))
-    m.append(item("Ver log", "log:", enabled=latest_log() is not None))
-    m += [SEP, item("Salir del icono", "quit:")]
+            m.append(item("Clean profiles", sub=[
+                item("Confirm: delete all" + (" (closes the browser)" if insts else ""), "clean:", None)] +
+                [item(f"Only {p['name']}", "clean:", p["name"]) for p in profiles]))
+    m.append(item("View actions", "actions:", enabled=actions_file().exists()))
+    m.append(item("View log", "log:", enabled=latest_log() is not None))
+    m += [SEP, item("Quit icon", "quit:")]
     return m
 
 
@@ -227,9 +228,9 @@ if objc is not None:
         def attr(font, color):
             return {NSFontAttributeName: font, NSForegroundColorAttributeName: color}
 
-        if "EXPUESTO" in title:
+        if "EXPOSED" in title:
             return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, red))
-        if title.startswith("PAUSA:") or "esperando aprobación:" in title:
+        if title.startswith("PAUSED:") or "waiting for approval:" in title:
             return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, orange))
         if title.startswith("   "):
             s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(reg, label))
@@ -237,7 +238,7 @@ if objc is not None:
             if sep != -1:
                 s.addAttributes_range_(attr(reg, secondary), (sep, len(title) - sep))
             return s
-        if title.startswith(("Perfiles guardados:", "Otros con puerto")):
+        if title.startswith(("Saved profiles:", "Others with a debugging port")):
             s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, label))
             paren = title.find(" (")
             if paren != -1:
@@ -376,7 +377,7 @@ if objc is not None:
 
 if __name__ == "__main__":
     if objc is None:
-        sys.exit("browser-handler-menubar: falta PyObjC; ejecuta install.sh")
+        sys.exit("browser-handler-menubar: PyObjC missing; run install.sh")
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)   # sin icono en el Dock
     bar = Bar.alloc().init()

@@ -109,7 +109,7 @@ def test_whitelist_ttl_escritura_5d_sensibles_1d_y_criticos_no_persistibles(stat
         "Browser.setDownloadBehavior",
         "Security.setIgnoreCertificateErrors",
     ):
-        with pytest.raises(ValueError, match="no persistible"):
+        with pytest.raises(ValueError, match="cannot be persisted"):
             w.add(m)
         assert not w.allows(m)
 
@@ -233,27 +233,27 @@ async def test_gate_a(wl, log, state_dir, approver_log, monkeypatch):
 async def test_gate_n(wl, log, state_dir, approver_log, monkeypatch):
     monkeypatch.setenv("FAKE_ANSWER", "N")
     g = make_gate(wl, log, state_dir)
-    assert await g.check(1, "Page.navigate", {}) == "denegado por el humano"
+    assert await g.check(1, "Page.navigate", {}) == "denied by the human"
     assert log_lines(state_dir)[-1]["decision"] == "N"
 
 
 async def test_gate_respuesta_rara_deniega(wl, log, state_dir, approver_log, monkeypatch):
     monkeypatch.setenv("FAKE_ANSWER", "quizas")
     g = make_gate(wl, log, state_dir)
-    assert await g.check(1, "Page.navigate", {}) == "denegado por el humano"
+    assert await g.check(1, "Page.navigate", {}) == "denied by the human"
     assert log_lines(state_dir)[-1]["decision"] == "N"
 
 
 async def test_gate_aprobador_inexistente_deniega(wl, log, state_dir):
     g = Gate("default", wl, log, ["/no/existe/aprobador"], state_dir / "paused")
-    assert await g.check(1, "Page.navigate", {}) == "denegado por el humano"
+    assert await g.check(1, "Page.navigate", {}) == "denied by the human"
     assert log_lines(state_dir)[-1]["decision"] == "N"
 
 
 async def test_gate_timeout(wl, log, state_dir, approver_log, monkeypatch):
     monkeypatch.setenv("FAKE_ANSWER", "hang")
     g = make_gate(wl, log, state_dir, timeout=1)
-    assert await g.check(1, "Page.navigate", {}) == "sin respuesta del humano (timeout)"
+    assert await g.check(1, "Page.navigate", {}) == "no answer from the human (timeout)"
     e = log_lines(state_dir)[-1]
     assert e["decision"] == "timeout" and e["ms"] >= 900
     assert g.pending == []
@@ -262,7 +262,7 @@ async def test_gate_timeout(wl, log, state_dir, approver_log, monkeypatch):
 async def test_gate_pausa(wl, log, state_dir, approver_log):
     (state_dir / "paused").touch()
     g = make_gate(wl, log, state_dir)
-    assert await g.check(1, "Page.navigate", {}) == "humano al control (pausa)"
+    assert await g.check(1, "Page.navigate", {}) == "human in control (paused)"
     assert [e["decision"] for e in log_lines(state_dir)] == ["paused"]
     assert approver_calls(approver_log) == []
     (state_dir / "paused").unlink()
@@ -306,5 +306,5 @@ async def test_gate_serializa_metodos_distintos(wl, log, state_dir, approver_log
     monkeypatch.setenv("FAKE_ANSWER", "N")
     g = make_gate(wl, log, state_dir)
     r = await asyncio.gather(g.check(1, "Page.navigate", {}), g.check(1, "Input.dispatchKeyEvent", {}))
-    assert r == ["denegado por el humano"] * 2
+    assert r == ["denied by the human"] * 2
     assert sorted(approver_calls(approver_log)) == ["Input.dispatchKeyEvent", "Page.navigate"]

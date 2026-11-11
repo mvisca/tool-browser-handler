@@ -73,16 +73,16 @@ def test_title_pendientes(mb):
 
 def test_title_pausa(mb):
     s = state(paused=True, instances=[inst("chrome", 9222)])
-    assert mb.title_for(s) == ("pause.circle.fill", " PAUSA", False)
+    assert mb.title_for(s) == ("pause.circle.fill", " PAUSED", False)
 
 
 def test_title_pausa_sin_instancias(mb):
-    assert mb.title_for(state(paused=True))[:2] == ("pause.circle.fill", " PAUSA")
+    assert mb.title_for(state(paused=True))[:2] == ("pause.circle.fill", " PAUSED")
 
 
 def test_title_expuesto_gana(mb):
     s = state(exposed=True, paused=True, instances=[inst("chrome", 9222, pending=["Page.navigate"])])
-    assert mb.title_for(s) == ("exclamationmark.triangle.fill", " EXPUESTO", False)
+    assert mb.title_for(s) == ("exclamationmark.triangle.fill", " EXPOSED", False)
 
 
 def test_pending_count(mb):
@@ -95,21 +95,21 @@ def test_pending_count(mb):
 
 def test_menu_sin_estado(mb):
     items = mb.menu_model(None)
-    assert titles(items)[0].startswith("browser-handler: no se pudo leer")
+    assert titles(items)[0].startswith("browser-handler: could not read")
     assert items[-1]["action"] == "quit:"
 
 
 def test_menu_vacio(mb):
     items = mb.menu_model(state())
     t = titles(items)
-    assert "browser-handler parado (puerto 9222)" in t
-    assert not any(x.startswith(("Sin sesiones", "Perfiles guardados")) for x in t)
-    start = find(items, "Iniciar")
+    assert "browser-handler stopped (port 9222)" in t
+    assert not any(x.startswith(("No sessions", "Saved profiles")) for x in t)
+    start = find(items, "Start")
     assert [(x["title"], x["action"], x["arg"]) for x in start["sub"]] == [
-        ("Chrome  (por defecto)", "start:", "chrome"), ("Brave", "start:", "brave")]
-    assert find(items, "Pausar al modelo")["action"] == "pause:"
-    assert find(items, "Ver acciones")["action"] == "actions:"
-    assert items[-1] == {"title": "Salir del icono", "action": "quit:", "arg": None, "enabled": True, "sub": None,
+        ("Chrome  (default)", "start:", "chrome"), ("Brave", "start:", "brave")]
+    assert find(items, "Pause the model")["action"] == "pause:"
+    assert find(items, "View actions")["action"] == "actions:"
+    assert items[-1] == {"title": "Quit icon", "action": "quit:", "arg": None, "enabled": True, "sub": None,
                          "color": None}
 
 
@@ -117,42 +117,42 @@ def test_menu_instancias_con_detener(mb):
     s = state(instances=[inst("chrome", 9222, tabs=3), inst("chrome.admin", 9223, tabs=2, pending=["Page.navigate"])])
     items = mb.menu_model(s)
     a = find(items, "chrome.admin")
-    assert a["title"] == "chrome.admin · :9223 · 2 pestañas · 1 pendiente"
+    assert a["title"] == "chrome.admin · :9223 · 2 tabs · 1 pending"
     assert a["enabled"] and [(x["title"], x["action"], x["arg"]) for x in a["sub"]] == [
-        ("Detener", "stop:", "chrome.admin")]
-    assert find(items, "chrome · ")["title"] == "chrome · :9222 · 3 pestañas"
+        ("Stop", "stop:", "chrome.admin")]
+    assert find(items, "chrome · ")["title"] == "chrome · :9222 · 3 tabs"
     # Iniciar solo ofrece los navegadores cuya instancia por defecto no está en marcha
-    assert [x["arg"] for x in find(items, "Iniciar")["sub"]] == ["brave"]
+    assert [x["arg"] for x in find(items, "Start")["sub"]] == ["brave"]
 
 
 def test_menu_plurales(mb):
     items = mb.menu_model(state(instances=[inst("brave", 9222, tabs=1, pending=["A.b", "C.d"])]))
-    assert find(items, "brave · ")["title"] == "brave · :9222 · 1 pestaña · 2 pendientes"
+    assert find(items, "brave · ")["title"] == "brave · :9222 · 1 tab · 2 pending"
 
 
 def test_menu_pausa(mb):
     items = mb.menu_model(state(paused=True, instances=[inst("chrome", 9222)]))
-    r = find(items, "Reanudar al modelo")
+    r = find(items, "Resume the model")
     assert r["action"] == "resume:" and r["enabled"]
-    assert not any(isinstance(i, dict) and i["title"].startswith("Pausar") for i in items)
-    assert "PAUSA: el modelo no puede actuar" in titles(items)
+    assert not any(isinstance(i, dict) and i["title"].startswith("Pause") for i in items)
+    assert "PAUSED: the model cannot act" in titles(items)
 
 
 def test_menu_pendientes_listados(mb):
     items = mb.menu_model(state(instances=[inst("chrome", 9222, pending=["Page.navigate"])]))
-    assert "   esperando aprobación: Page.navigate" in titles(items)
+    assert "   waiting for approval: Page.navigate" in titles(items)
 
 
 def test_menu_expuesto(mb):
     s = state(exposed=True, others=[{"pid": 7, "addr": "0.0.0.0:9229", "name": "Brave Browser", "exposed": True}])
     t = titles(mb.menu_model(s))
-    assert "   ⚠ EXPUESTO · Brave Browser · pid 7 · 0.0.0.0:9229" in t
+    assert "   ⚠ EXPOSED · Brave Browser · pid 7 · 0.0.0.0:9229" in t
 
 
 def test_menu_ocupado(mb):
     items = mb.menu_model(state(instances=[inst("chrome", 9222)]), busy=True)
-    assert "Trabajando…" in titles(items)
-    assert not any(isinstance(i, dict) and i["title"].startswith(("Iniciar", "Pausar", "Limpiar")) for i in items)
+    assert "Working…" in titles(items)
+    assert not any(isinstance(i, dict) and i["title"].startswith(("Start", "Pause", "Clean")) for i in items)
     assert find(items, "chrome · ")["sub"] is None
 
 
@@ -162,12 +162,12 @@ def test_menu_sesiones_y_perfiles(mb):
               profiles=[{"name": "chrome", "kb": 2048}, {"name": "chrome.admin", "kb": 1024}])
     items = mb.menu_model(s)
     t = titles(items)
-    assert "proj · sin navegador" in t
-    assert "Perfiles guardados: 2 · 3 MB" in t
-    clean = find(items, "Limpiar perfiles")
+    assert "proj · no browser" in t
+    assert "Saved profiles: 2 · 3 MB" in t
+    clean = find(items, "Clean profiles")
     assert [(x["title"], x["arg"]) for x in clean["sub"]] == [
-        ("Confirmar: borrar todos (cierra el navegador)", None),
-        ("Solo chrome", "chrome"), ("Solo chrome.admin", "chrome.admin")]
+        ("Confirm: delete all (closes the browser)", None),
+        ("Only chrome", "chrome"), ("Only chrome.admin", "chrome.admin")]
 
 
 def test_menu_pestanas_de_la_instancia(mb):
@@ -176,7 +176,7 @@ def test_menu_pestanas_de_la_instancia(mb):
     sub = find(mb.menu_model(state(instances=[i])), "brave.s42")["sub"]
     assert [(x["title"], x["action"], x["arg"]) for x in sub[:1]] == [("Inicio", "focus:", (9226, "P1", 200))]
     assert sub[1]["title"].endswith("…") and len(sub[1]["title"]) == 60
-    assert sub[2] == mb.SEP and sub[3]["title"] == "Detener"
+    assert sub[2] == mb.SEP and sub[3]["title"] == "Stop"
 
 
 def test_menu_una_linea_por_sesion(mb):
@@ -190,35 +190,35 @@ def test_menu_una_linea_por_sesion(mb):
                         {"name": "chrome.admin", "kb": 1024}])
     items = mb.menu_model(s)
     t = titles(items)
-    assert t[:3] == ["● api · proj · :9226 · 1 pestaña", "web · otro · sin navegador", "brave.s7 · :9228 · 1 pestaña"]
-    assert items[0]["color"] == "green" and items[0]["sub"][-1]["title"] == "Detener"
+    assert t[:3] == ["● api · proj · :9226 · 1 tab", "web · otro · no browser", "brave.s7 · :9228 · 1 tab"]
+    assert items[0]["color"] == "green" and items[0]["sub"][-1]["title"] == "Stop"
     assert items[1]["sub"] is None and not items[1]["enabled"]
-    assert "Perfiles guardados: 2 · 2 MB" in t and "   brave.s42 · 2 MB" not in t
+    assert "Saved profiles: 2 · 2 MB" in t and "   brave.s42 · 2 MB" not in t
 
 
 def test_menu_ver_acciones_y_log(mb, state_dir):
     t = {i["title"]: i for i in mb.menu_model(state()) if isinstance(i, dict)}
-    assert not t["Ver acciones"]["enabled"] and not t["Ver log"]["enabled"]
+    assert not t["View actions"]["enabled"] and not t["View log"]["enabled"]
     (state_dir / "actions.jsonl").write_text("{}\n")
     (state_dir / "chrome.browser.log").write_text("x\n")
     t = {i["title"]: i for i in mb.menu_model(state()) if isinstance(i, dict)}
-    assert t["Ver acciones"]["enabled"] and t["Ver log"]["enabled"]
+    assert t["View actions"]["enabled"] and t["View log"]["enabled"]
     assert mb.actions_file() == state_dir / "actions.jsonl"
     assert mb.latest_log() == state_dir / "chrome.browser.log"
 
 
 def test_menu_elegir_navegador_por_defecto(mb):
     items = mb.menu_model(state(default="", recommended="brave", habitual="chrome"))
-    sub = find(items, "Navegador por defecto: sin elegir")["sub"]
+    sub = find(items, "Default browser: not chosen")["sub"]
     assert [(x["title"], x["action"], x["arg"]) for x in sub] == [
-        ("Chrome  (tu navegador habitual)", "use:", "chrome"), ("Brave  (recomendado)", "use:", "brave")]
-    sub = find(mb.menu_model(state(default="brave", recommended="brave")), "Navegador por defecto")["sub"]
-    assert sub[1]["title"] == "Brave  ✓  (recomendado)"
+        ("Chrome  (your usual browser)", "use:", "chrome"), ("Brave  (recommended)", "use:", "brave")]
+    sub = find(mb.menu_model(state(default="brave", recommended="brave")), "Default browser")["sub"]
+    assert sub[1]["title"] == "Brave  ✓  (recommended)"
 
 
 def test_menu_sin_navegadores(mb):
     t = titles(mb.menu_model(state(installed=[], default="")))
-    assert "Ningún navegador soportado instalado" in t
+    assert "No supported browser installed" in t
 
 
 def test_menu_nombre_de_sesion(mb):
@@ -226,4 +226,4 @@ def test_menu_nombre_de_sesion(mb):
     s = state(instances=[i], sessions=[{"id": "x", "pid": 42, "agent": "claude", "cwd": "/tmp/proj",
                                         "name": "Browser-handler"}])
     t = titles(mb.menu_model(s))
-    assert t[0] == "Browser-handler · proj · :9226 · 1 pestaña"
+    assert t[0] == "Browser-handler · proj · :9226 · 1 tab"

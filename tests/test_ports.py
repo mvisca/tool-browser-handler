@@ -40,8 +40,8 @@ def test_orden_de_llegada_no_importa(cli):
     assert inst["chrome"]["port"] == cli.base
     assert inst["chrome.admin"]["port"] == cli.base + 3
     out = cli.run("ports", check=True).stdout.splitlines()
-    assert f"chrome {cli.base} en marcha" in out
-    assert f"chrome.admin {cli.base + 3} en marcha" in out
+    assert f"chrome {cli.base} running" in out
+    assert f"chrome.admin {cli.base + 3} running" in out
     assert f"brave {cli.base + 1}" in out
 
 
@@ -84,7 +84,7 @@ def test_puerto_ocupado_falla_sin_plan_b(cli):
         s.listen()
         r = cli.run("start")
         assert r.returncode != 0
-        msg = f"browser-handler: puerto {cli.base} de chrome ocupado por "
+        msg = f"browser-handler: port {cli.base} of chrome in use by "
         assert msg in r.stderr
         assert f"(pid {os.getpid()})" in r.stderr
         assert cli.instances() == {}
@@ -116,7 +116,7 @@ def test_rango_agotado(cli):
         cli.run("ports", "add", f"chrome.p{i}", str(cli.base + 3 + i), check=True)
     r = cli.run("start", "--profile", "nuevo")
     assert r.returncode != 0
-    assert "no quedan puertos" in r.stderr
+    assert "no free ports left" in r.stderr
     assert "chrome.nuevo" not in registry(cli)
 
 

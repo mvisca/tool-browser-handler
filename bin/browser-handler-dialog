@@ -9,7 +9,7 @@ from AppKit import (NSAlert, NSApplication, NSApplicationActivationPolicyAccesso
                     NSKeyDownMask, NSModalPanelRunLoopMode, NSRunLoop, NSTimer)
 from Foundation import NSObject
 
-BUTTONS = ("N — denegar", "Y — esta vez", "A — siempre")
+BUTTONS = ("N — deny", "Y — this time", "A — always")
 KEYS = {"n": 1000, "\x1b": 1000, "y": 1001, "a": 1002}  # códigos de runModal por botón
 
 
