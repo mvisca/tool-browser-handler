@@ -42,7 +42,7 @@ def wait_for(cond, timeout=10.0):
 
 
 class Proxy:
-    def __init__(self, state_dir, tmp_path, env=None, whitelist_extra=None, instance="default"):
+    def __init__(self, state_dir, tmp_path, env=None, whitelist_extra=None, instance="default", extra=("--extra-flag",)):
         self.state_dir = state_dir
         self.instance = instance
         self.port = free_port()
@@ -60,7 +60,7 @@ class Proxy:
         self.proc = subprocess.Popen(
             [sys.executable, str(PROXY), "--instance", instance, "--port", str(self.port),
              "--browser-bin", str(TESTS / "fake_browser.py"),
-             "--profile-dir", str(tmp_path / "profile"), "--", "--extra-flag"],
+             "--profile-dir", str(tmp_path / "profile"), "--", *extra],
             env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )
 
@@ -463,6 +463,22 @@ async def test_fichero_de_instancia(make_proxy, tmp_path, state_dir):
     assert p.proc.returncode == 0
     assert not p.inst_file.exists()
     assert not list((state_dir / "instances").glob("*.tmp*"))
+
+
+async def test_navegador_por_pipe_sin_puerto_cdp(make_proxy, tmp_path):
+    # Security invariant: the browser only speaks CDP over the pipe; port flags in the extras are dropped
+    argv_file = tmp_path / "argv.json"
+    p = make_proxy(env={"FAKE_BROWSER_ARGV": str(argv_file)},
+                   extra=("--extra-flag", "--remote-debugging-port=9222", "--remote-debugging-address=0.0.0.0"))
+    argv = json.loads(argv_file.read_text())
+    assert "--remote-debugging-pipe" in argv and "--extra-flag" in argv
+    assert not [a for a in argv if a.startswith(("--remote-debugging-port", "--remote-debugging-address"))]
+    c = await connect(p)
+    try:
+        r = await c.call(1, "Browser.getVersion")
+        assert r["result"]["product"] == "FakeChrome/1.0"
+    finally:
+        await c.close()
 
 
 async def test_navegador_muere_proxy_sale(make_proxy):

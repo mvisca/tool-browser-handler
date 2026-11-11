@@ -1,9 +1,24 @@
 #!/usr/bin/env python3
-# Mimics Chrome with --remote-debugging-pipe: reads from fd 3, writes to fd 4.
-# JSON messages terminated by \0. Ignores any argv.
+# Mimics Chrome with --remote-debugging-pipe: reads from fd 3, writes to fd 4 (POSIX), or from the
+# handles in --remote-debugging-io-pipes=<read>,<write> (Windows). JSON messages terminated by \0.
+# FAKE_BROWSER_ARGV: file where it writes its argv (JSON) on start.
 import json
 import os
 import sys
+
+IO_PIPES = "--remote-debugging-io-pipes="
+
+
+def pipe_fds(argv, msvcrt=None):
+    for a in argv:
+        if a.startswith(IO_PIPES):
+            if msvcrt is None:
+                import msvcrt
+            r, w = (int(h) for h in a[len(IO_PIPES):].split(","))
+            binary = getattr(os, "O_BINARY", 0)
+            return msvcrt.open_osfhandle(r, os.O_RDONLY | binary), msvcrt.open_osfhandle(w, os.O_WRONLY | binary)
+    return 3, 4
+
 
 IN_FD, OUT_FD = 3, 4
 attach_count = 0
@@ -89,6 +104,11 @@ def handle(cmd):
 
 
 def main():
+    global IN_FD, OUT_FD
+    if os.environ.get("FAKE_BROWSER_ARGV"):
+        with open(os.environ["FAKE_BROWSER_ARGV"], "w") as f:
+            json.dump(sys.argv[1:], f)
+    IN_FD, OUT_FD = pipe_fds(sys.argv[1:])
     buf = b""
     while True:
         chunk = os.read(IN_FD, 65536)
