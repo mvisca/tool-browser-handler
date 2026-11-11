@@ -171,6 +171,15 @@ def test_menu_sesiones_y_perfiles(mb):
         ("Solo chrome", "chrome"), ("Solo chrome.admin", "chrome.admin")]
 
 
+def test_menu_pestanas_de_la_instancia(mb):
+    i = dict(inst("brave.s42", 9226), pages=[{"id": "P1", "title": "Inicio", "url": "http://localhost:3000/"},
+                                             {"id": "P2", "title": "", "url": "http://localhost:3000/" + "x" * 80}])
+    sub = find(mb.menu_model(state(instances=[i])), "brave.s42")["sub"]
+    assert [(x["title"], x["action"], x["arg"]) for x in sub[:1]] == [("Inicio", "focus:", (9226, "P1", 200))]
+    assert sub[1]["title"].endswith("…") and len(sub[1]["title"]) == 60
+    assert sub[2] == mb.SEP and sub[3]["title"] == "Detener"
+
+
 def test_menu_color_de_sesion_y_dueno_del_perfil(mb):
     i = dict(inst("brave.s42", 9226), session="api", color="green")
     s = state(instances=[i], sessions=[{"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": "green"},

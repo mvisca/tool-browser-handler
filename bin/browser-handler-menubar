@@ -14,13 +14,15 @@ import os
 import subprocess
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 
 try:
     import objc
-    from AppKit import (NSApplication, NSApplicationActivationPolicyAccessory, NSColor, NSFont,
-                        NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu,
-                        NSMenuItem, NSStatusBar, NSVariableStatusItemLength, NSWorkspace)
+    from AppKit import (NSApplication, NSApplicationActivateAllWindows, NSApplicationActivationPolicyAccessory,
+                        NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu,
+                        NSMenuItem, NSRunningApplication, NSStatusBar, NSVariableStatusItemLength,
+                        NSWorkspace)
     from Foundation import (NSMutableAttributedString, NSObject, NSRunLoop, NSRunLoopCommonModes,
                             NSTimer, NSURL)
 except ImportError:
@@ -101,6 +103,15 @@ def instance_title(i):
     return t + (f" · {plural(n, 'pendiente')}" if n else "")
 
 
+def tabs_menu(i):
+    """Pestañas de la instancia: elegir una la pone al frente en su navegador."""
+    out = []
+    for p in i.get("pages") or []:
+        t = (p.get("title") or p.get("url") or "(sin título)").strip()
+        out.append(item(t if len(t) <= 60 else t[:59] + "…", "focus:", (i["port"], p["id"], i.get("browser_pid"))))
+    return out + [SEP] if out else out
+
+
 def menu_model(s, busy=False):
     """Lista de items del menú: dicts de item() o SEP."""
     if s is None:
@@ -109,7 +120,7 @@ def menu_model(s, busy=False):
     insts = s.get("instances", [])
     if insts:
         for i in insts:
-            m.append(item(instance_title(i), sub=None if busy else [item("Detener", "stop:", i["name"])],
+            m.append(item(instance_title(i), sub=None if busy else tabs_menu(i) + [item("Detener", "stop:", i["name"])],
                           color=i.get("color")))
             for p in i.get("pending") or []:
                 m.append(item(f"   esperando aprobación: {p['method']}"))
@@ -279,6 +290,16 @@ if objc is not None:
         def clean_(self, sender):
             name = sender.representedObject()
             self.run_cli("clean", *([name] if name else []))
+
+        def focus_(self, sender):
+            port, tid, bpid = sender.representedObject()
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/json/activate/{tid}", timeout=2).read()
+            except OSError:
+                pass   # proxy anterior a /json/activate: al menos trae su ventana al frente
+            app = NSRunningApplication.runningApplicationWithProcessIdentifier_(bpid) if bpid else None
+            if app:
+                app.activateWithOptions_(NSApplicationActivateAllWindows)
 
         def actions_(self, _):
             open_file(actions_file())

@@ -269,7 +269,7 @@ def test_status_json(cli):
     assert a["port"] == inst["chrome.admin"]["port"]
     assert a["pid"] == inst["chrome.admin"]["pid"]
     assert a["browser_pid"] == inst["chrome.admin"]["browser_pid"]
-    assert a["tabs"] == 1
+    assert a["tabs"] == 1 and [x["type"] for x in a["pages"]] == ["page"]
     assert a["pending"] == []
     assert by["chrome"]["profile"] == "default"
     own = d["own"]

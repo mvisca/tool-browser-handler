@@ -497,6 +497,18 @@ class Proxy:
                  for t in r.get("targetInfos", []) if t.get("type") == "page" and not self.hidden_target(t)]
         return web.json_response(pages)
 
+    async def json_activate(self, request):
+        # La pone al frente en su ventana (el icono lo usa al elegir una pestaña); sin gate: no lee ni cambia la página
+        await self.ready.wait()
+        tid = request.match_info["id"]
+        if self.hidden_target({"targetId": tid}):
+            raise web.HTTPNotFound()
+        try:
+            await self.internal("Target.activateTarget", {"targetId": tid})
+        except RuntimeError:
+            raise web.HTTPNotFound()
+        return web.Response(text="Target activated")
+
     async def owner_page(self, request):
         if not self.owner_pid:
             raise web.HTTPNotFound()
@@ -540,6 +552,7 @@ class Proxy:
         app = web.Application(middlewares=[self.guard])
         app.router.add_get("/json/version", self.json_version)
         app.router.add_get("/json/list", self.json_list)
+        app.router.add_get("/json/activate/{id}", self.json_activate)
         app.router.add_get("/_browser-handler/state", self.state)
         app.router.add_get(OWNER_PATH, self.owner_page)
         app.router.add_get(OWNER_PATH + ".json", self.owner_json)

@@ -188,7 +188,9 @@ session_color_of() {
   tail -c 4000000 "$t" | grep -o '"agentColor":"[a-z]*"' | tail -1 | sed 's/.*:"\(.*\)"/\1/' || true
 }
 # Pestañas y aprobaciones pendientes de una instancia (vía su proxy).
-inst_tabs() { curl -sf --max-time 1 "http://127.0.0.1:$1/json/list" | grep -o '"type": *"page"' | grep -c . || true; }
+inst_pages() { curl -sf --max-time 1 "http://127.0.0.1:$1/json/list" || echo '[]'; }
+pages_count() { printf '%s' "$1" | grep -o '"type": *"page"' | grep -c . || true; }
+inst_tabs() { pages_count "$(inst_pages "$1")"; }
 inst_pending() {
   local p
   p=$(curl -sf --max-time 1 "http://127.0.0.1:$1/_browser-handler/state" \
@@ -197,7 +199,7 @@ inst_pending() {
 }
 
 status() {
-  local sname fmt="${1:-text}" exposed=0 own_exposed=0 others="" first=1 pid addrs a ver="" b name port bpid
+  local sname scolor pages fmt="${1:-text}" exposed=0 own_exposed=0 others="" first=1 pid addrs a ver="" b name port bpid
   local insts ours="" def own_line="" tabs pending npend
   ports_file
   gc_sessions >/dev/null 2>&1 || true
@@ -230,9 +232,10 @@ status() {
       [ $first = 1 ] || printf ','; first=0
       sname="" scolor=""
       case "$name" in *.s[0-9]*) sname=$(session_name_of "${name##*.s}"); scolor=$(session_color_of "${name##*.s}") ;; esac
-      printf '{"name":%s,"browser":%s,"profile":%s,"port":%s,"pid":%s,"browser_pid":%s,"tabs":%s,"pending":%s,"session":%s,"color":%s}' \
+      pages=$(inst_pages "$port")
+      printf '{"name":%s,"browser":%s,"profile":%s,"port":%s,"pid":%s,"browser_pid":%s,"tabs":%s,"pages":%s,"pending":%s,"session":%s,"color":%s}' \
         "$(json_str "$name")" "$(json_str "$(inst_browser "$name")")" "$(json_str "$(inst_profile "$name")")" \
-        "$port" "$pid" "${bpid:-null}" "$(inst_tabs "$port")" "$(inst_pending "$port")" "$(json_str "$sname")" \
+        "$port" "$pid" "${bpid:-null}" "$(pages_count "$pages")" "$pages" "$(inst_pending "$port")" "$(json_str "$sname")" \
         "$(json_str "$scolor")"
     done <<< "$insts"
     # own: la instancia por defecto con el formato anterior (lo usa el icono)

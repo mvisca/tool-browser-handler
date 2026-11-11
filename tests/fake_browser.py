@@ -69,6 +69,11 @@ def handle(cmd):
             for t in visible(params.get("filter")):
                 send({"method": "Target.targetCreated", "params": {"targetInfo": t}})
         discovering = bool(params.get("discover"))
+    elif method == "Target.activateTarget":
+        if not any(t["targetId"] == params.get("targetId") for t in targets):
+            send({"id": cmd.get("id"), "error": {"code": -32602, "message": "No target with given id found"}})
+            return
+        result = {}
     elif method == "Test.emit":
         ev = {"method": params.get("method"), "params": params.get("params") or {}}
         if params.get("sessionId"):

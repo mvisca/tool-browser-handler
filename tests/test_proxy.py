@@ -599,3 +599,12 @@ async def test_instancia_sin_dueno_no_tiene_pestana_de_sesion(make_proxy):
     async with aiohttp.ClientSession() as s:
         async with s.get(p.base + "/_browser-handler/owner") as r:
             assert r.status == 404
+
+
+async def test_activar_pestana(make_proxy):
+    p = make_proxy()
+    async with aiohttp.ClientSession() as s:
+        async with s.get(p.base + "/json/activate/T1") as r:
+            assert r.status == 200
+        async with s.get(p.base + "/json/activate/NO-EXISTE") as r:
+            assert r.status == 404
