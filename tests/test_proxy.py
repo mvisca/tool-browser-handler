@@ -550,6 +550,50 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
         p.stop()
 
 
+async def test_pestana_de_sesion_oculta_tambien_su_target_tab(state_dir, tmp_path):
+    # puppeteer descubre con filtro [{}]: si ve el "tab" de la pestaña oculta espera su página y se cuelga
+    me = os.getpid()
+    sessions = tmp_path / "claude-sessions"
+    sessions.mkdir()
+    (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "S"}))
+    p = Proxy(state_dir, tmp_path, instance=f"chrome.s{me}",
+              env={"BROWSER_HANDLER_CLAUDE_SESSIONS": str(sessions)})
+    try:
+        p.wait_ready()
+        c = await connect(p)
+        try:
+            await c.call(1, "Target.setDiscoverTargets", {"discover": True, "filter": [{}]})
+            created = [e["params"]["targetInfo"]["targetId"] for e in c.events
+                       if e.get("method") == "Target.targetCreated"]
+            assert sorted(created) == ["NT-2", "TAB-2"]
+            r = await c.call(2, "Target.getTargets", {"filter": [{}]})
+            assert sorted(t["targetId"] for t in r["result"]["targetInfos"]) == ["NT-2", "TAB-2"]
+            r = await c.call(3, "Target.closeTarget", {"targetId": "TAB-1"})
+            assert "pestaña reservada" in r["error"]["message"]
+        finally:
+            await c.close()
+    finally:
+        p.stop()
+
+
+async def test_cliente_que_se_reconecta_recibe_los_targets_existentes(make_proxy):
+    # Chrome solo anuncia los targets la primera vez en el pipe compartido; el proxy los repite al resto
+    p = make_proxy()
+    a = await connect(p)
+    await a.call(1, "Target.setDiscoverTargets", {"discover": True})
+    assert [e["params"]["targetInfo"]["targetId"] for e in a.events
+            if e.get("method") == "Target.targetCreated"] == ["T1"]
+    await a.close()
+    b = await connect(p)
+    try:
+        r = await b.call(1, "Target.setDiscoverTargets", {"discover": True})
+        assert "error" not in r
+        assert [e["params"]["targetInfo"]["targetId"] for e in b.events
+                if e.get("method") == "Target.targetCreated"] == ["T1"]
+    finally:
+        await b.close()
+
+
 async def test_instancia_sin_dueno_no_tiene_pestana_de_sesion(make_proxy):
     p = make_proxy()
     async with aiohttp.ClientSession() as s:

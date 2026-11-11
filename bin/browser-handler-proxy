@@ -134,6 +134,8 @@ class Proxy:
         self.session_name = self.read_session_name() if self.owner_pid else None
         self.owner_tid = None  # pestaña 1 con el nombre de la sesión: oculta a los clientes
         self.hidden_sids = set()
+        self.hidden_tids = set()  # la página de la sesión y su target "tab"
+        self.discovering = False  # Target.setDiscoverTargets ya activo en el pipe
 
     # --- Navegador y pipe ---
 
@@ -216,8 +218,9 @@ class Proxy:
         try:
             initial = [t["targetId"] for t in (await self.internal("Target.getTargets")).get("targetInfos", [])
                        if t.get("type") == "page"]
-            r = await self.internal("Target.createTarget", {"url": f"http://127.0.0.1:{self.port}{OWNER_PATH}"})
+            r = await self.internal("Target.createTarget", {"url": self.owner_url()})
             self.owner_tid = r.get("targetId")
+            self.hidden_tids.add(self.owner_tid)
             await self.internal("Target.createTarget", {"url": "about:blank"})
             for tid in initial:
                 await self.internal("Target.closeTarget", {"targetId": tid})
@@ -275,7 +278,7 @@ class Proxy:
             client, orig_id, method = owner
             if method == "Target.getTargets" and self.owner_tid:
                 r = msg.get("result") or {}
-                r["targetInfos"] = [t for t in r.get("targetInfos", []) if t.get("targetId") != self.owner_tid]
+                r["targetInfos"] = [t for t in r.get("targetInfos", []) if not self.hidden_target(t)]
             if method == "Target.attachToTarget":
                 sid = (msg.get("result") or {}).get("sessionId")
                 if sid:
@@ -299,10 +302,23 @@ class Proxy:
         for m in parked:
             self.route_event(m)
 
+    def hidden_target(self, info):
+        # El target "tab" que contiene la página de la sesión tiene otro id: se reconoce por su URL
+        tid = info.get("targetId")
+        if tid in self.hidden_tids:
+            return True
+        if self.owner_tid and info.get("type") == "tab" and info.get("url", "").startswith(self.owner_url()):
+            self.hidden_tids.add(tid)
+            return True
+        return False
+
+    def owner_url(self):
+        return f"http://127.0.0.1:{self.port}{OWNER_PATH}"
+
     def hidden(self, method, params, sid):
-        tid = params.get("targetId") or (params.get("targetInfo") or {}).get("targetId")
+        info = params.get("targetInfo") or {"targetId": params.get("targetId")}
         if not (sid in self.hidden_sids or params.get("sessionId") in self.hidden_sids
-                or self.owner_tid is not None and tid == self.owner_tid):
+                or self.hidden_target(info)):
             return False
         if method == "Target.attachedToTarget" and params.get("sessionId"):
             self.hidden_sids.add(params["sessionId"])
@@ -359,7 +375,7 @@ class Proxy:
             method = msg.get("method")
             sid = msg.get("sessionId")
             params = msg.get("params") or {}
-            if self.owner_tid and (params.get("targetId") == self.owner_tid or sid in self.hidden_sids):
+            if self.owner_tid and (params.get("targetId") in self.hidden_tids or sid in self.hidden_sids):
                 client.send(error_msg(cid, "pestaña reservada (nombre de la sesión)", sid))
                 return
             reason = await self.gate.check(client.name, method, params)
@@ -370,6 +386,14 @@ class Proxy:
                 return
             if client.closed:
                 return
+            if method == "Target.setDiscoverTargets" and sid is None and params.get("discover"):
+                if self.discovering:
+                    # Chrome no repite targetCreated en el mismo pipe: se anuncian a este cliente
+                    flt = {"filter": params["filter"]} if "filter" in params else {}
+                    for t in (await self.internal("Target.getTargets", flt)).get("targetInfos", []):
+                        if not self.hidden_target(t):
+                            client.send({"method": "Target.targetCreated", "params": {"targetInfo": t}})
+                self.discovering = True
             pid = next(self.pipe_seq)
             out = {"id": pid, "method": method, "params": params}
             if sid is not None:
@@ -411,6 +435,7 @@ class Proxy:
         for pid, owner in list(self.inflight.items()):
             if isinstance(owner, tuple) and owner[0] is client:
                 del self.inflight[pid]
+        sids = [k for k, v in self.sessions.items() if v is client]
         for d in (self.sessions, self.last_by_session, self.target_owner):
             for k, v in list(d.items()):
                 if v is client:
@@ -420,6 +445,26 @@ class Proxy:
         if self.parked and not self.creating_target():
             self.release_parked()
         client.out.put_nowait(None)
+        if not self.clients:
+            self.bg_tasks.append(asyncio.create_task(self.reset_pipe(sids)))
+
+    async def reset_pipe(self, sids):
+        # Sin clientes: Chrome no repite attachedToTarget en el pipe compartido, así que se sueltan
+        # las sesiones y se apaga el descubrimiento para que el siguiente cliente arranque de cero
+        for sid in sids:
+            try:
+                await self.internal("Target.detachFromTarget", {"sessionId": sid})
+            except RuntimeError:
+                pass  # sesión hija que cayó con su padre
+            except (ConnectionError, asyncio.TimeoutError):
+                return
+        try:
+            if not self.clients:
+                await self.internal("Target.setAutoAttach", {"autoAttach": False, "waitForDebuggerOnStart": False})
+                await self.internal("Target.setDiscoverTargets", {"discover": False})
+                self.discovering = False
+        except (RuntimeError, ConnectionError, asyncio.TimeoutError):
+            pass
 
     # --- HTTP ---
 
@@ -449,7 +494,7 @@ class Proxy:
         await self.ready.wait()
         r = await self.internal("Target.getTargets")
         pages = [{"id": t.get("targetId"), "type": t.get("type"), "title": t.get("title"), "url": t.get("url")}
-                 for t in r.get("targetInfos", []) if t.get("type") == "page" and t.get("targetId") != self.owner_tid]
+                 for t in r.get("targetInfos", []) if t.get("type") == "page" and not self.hidden_target(t)]
         return web.json_response(pages)
 
     async def owner_page(self, request):
