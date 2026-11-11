@@ -1,15 +1,74 @@
+"""browser-handler setup/uninstall (cli/setup.py) and autostart (osl/autostart.py), all in-process with a
+fake home, fake launchctl runner, fake processes and fake winreg: nothing touches the real system."""
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
-from conftest import REPO
+from browser_handler.cli import setup as S
+from browser_handler.osl import autostart as A
+from conftest import REPO, WIN, write_fake
 
 ALLOW = [f"Bash(browser-handler {c}*)" for c in
          ("start", "stop", "status", "list", "sessions", "log", "actions", "pause")]
 ASK = [f"Bash(browser-handler {c}*)" for c in ("resume", "whitelist", "clean", "mcp", "ports")]
 GH_ASK = "Bash(gh pr merge*)"
+LABEL = "io.github.mvisca.browser-handler-menubar"
+
+
+class FakeSource:
+    def __init__(self, procs=None):
+        self.procs = dict(procs or {})  # pid -> argv
+
+    def pids(self):
+        return list(self.procs)
+
+    def is_alive(self, pid):
+        return pid in self.procs
+
+    def cmdline(self, pid):
+        return self.procs.get(pid, [])
+
+
+class FakeKey:
+    def __init__(self, reg):
+        self.reg = reg
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+class FakeWinreg:
+    HKEY_CURRENT_USER = "HKCU"
+    REG_SZ = 1
+    KEY_SET_VALUE = 2
+
+    def __init__(self):
+        self.values = {}  # (root, key, name) -> value
+
+    def CreateKey(self, root, key):
+        k = FakeKey(self)
+        k.path = (root, key)
+        return k
+
+    def OpenKey(self, root, key, reserved=0, access=0):
+        k = FakeKey(self)
+        k.path = (root, key)
+        return k
+
+    def SetValueEx(self, k, name, reserved, typ, value):
+        self.values[k.path + (name,)] = value
+
+    def DeleteValue(self, k, name):
+        try:
+            del self.values[k.path + (name,)]
+        except KeyError:
+            raise FileNotFoundError(name)
 
 
 @pytest.fixture
@@ -20,7 +79,7 @@ def home(tmp_path):
 
 
 @pytest.fixture
-def settings(tmp_path, home):
+def settings(tmp_path):
     # Example with a foreign hook and a gh ask; written just as the installer would leave it.
     p = tmp_path / "settings.json"
     d = {
@@ -32,17 +91,38 @@ def settings(tmp_path, home):
     return p
 
 
-def run(mode, settings, home):
-    env = dict(os.environ, HOME=str(home), BROWSER_HANDLER_CLAUDE_SETTINGS=str(settings))
-    subprocess.run([str(REPO / "install.sh"), "--settings-only", mode], env=env, check=True)
-    return json.loads(settings.read_text())
+@pytest.fixture
+def mkhost(tmp_path, home, settings):
+    calls, killed, spawned = [], [], []
+
+    def run(argv):
+        calls.append(" ".join(argv))
+        return 1 if argv[:2] == ["launchctl", "print"] else 0
+
+    def make(platform="darwin", procs=None, env=None, **kw):
+        e = {"BROWSER_HANDLER_CLAUDE_SETTINGS": str(settings), "PATH": "", "BROWSER_HANDLER_INSTALLED": "chrome",
+             "BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state")}
+        e.update(env or {})
+        h = S.Host(platform=platform, home=str(home), env=e, run=run, source=FakeSource(procs),
+                   kill=killed.append, spawn=spawned.append, sleep=lambda s: None,
+                   which=lambda c: "/fake/" + c, **kw)
+        h.calls, h.killed, h.spawned = calls, killed, spawned
+        return h
+    return make
 
 
 def hook_cmds(d, event):
     return [h["command"] for g in d.get("hooks", {}).get(event, []) for h in g["hooks"]]
 
 
-def test_add_migra_browser_dev(settings, home):
+def settings_run(mode, host, settings):
+    assert S.setup(["--settings-only", mode], host) == 0
+    return json.loads(settings.read_text())
+
+
+# --- settings.json ------------------------------------------------------------------------------------
+
+def test_add_migra_browser_dev(settings, home, mkhost):
     d = json.loads(settings.read_text())
     old = str(home / ".local/bin/browser-dev")
     for event, arg in (("SessionStart", "session-start"), ("SessionEnd", "session-end")):
@@ -50,7 +130,7 @@ def test_add_migra_browser_dev(settings, home):
     d["permissions"]["allow"] = ["Bash(browser-dev *)", "Bash(browser-handler *)"]
     settings.write_text(json.dumps(d, indent=2) + "\n")
 
-    d = run("add", settings, home)
+    d = settings_run("add", mkhost(), settings)
     link = str(home / ".local/bin/browser-handler")
     assert hook_cmds(d, "SessionStart") == [f"{link} session-start"]
     assert hook_cmds(d, "SessionEnd") == [f"{link} session-end"]
@@ -58,45 +138,222 @@ def test_add_migra_browser_dev(settings, home):
     assert "Bash(browser-handler *)" not in d["permissions"]["allow"]
 
 
-def test_add_idempotente(settings, home):
-    run("add", settings, home)
-    d = run("add", settings, home)
+def test_add_idempotente(settings, home, mkhost):
+    host = mkhost()
+    settings_run("add", host, settings)
+    d = settings_run("add", host, settings)
     link = str(home / ".local/bin/browser-handler")
     assert hook_cmds(d, "SessionStart") == [f"{link} session-start"]
     assert hook_cmds(d, "SessionEnd") == [f"{link} session-end"]
     assert hook_cmds(d, "Stop") == ["say listo"]
     assert d["permissions"]["allow"] == ALLOW
     assert d["permissions"]["ask"] == [GH_ASK] + ASK
-    assert "Bash(browser-handler *)" not in d["permissions"]["allow"]
 
 
-def test_remove_restaura(settings, home):
+def test_remove_restaura(settings, mkhost):
     original = settings.read_text()
-    run("add", settings, home)
-    run("add", settings, home)
-    run("remove", settings, home)
+    host = mkhost()
+    settings_run("add", host, settings)
+    settings_run("add", host, settings)
+    settings_run("remove", host, settings)
     assert settings.read_text() == original
 
 
-def test_instalacion_relanza_el_icono(tmp_path, home, settings):
-    # Full install with a fake HOME and fake launchctl/uv/uname on PATH: nothing touches the real system.
+def test_add_reemplaza_hook_de_otra_ruta_y_respeta_ajenos(settings, mkhost):
+    d = json.loads(settings.read_text())
+    d["hooks"]["SessionStart"] = [
+        {"hooks": [{"type": "command", "command": "/old/repo/bin/browser-handler session-start"}]},
+        {"hooks": [{"type": "command", "command": "/x/not-browser-handler session-start"}]},
+    ]
+    settings.write_text(json.dumps(d))
+    d = settings_run("add", mkhost(), settings)
+    cmds = hook_cmds(d, "SessionStart")
+    assert "/old/repo/bin/browser-handler session-start" not in cmds
+    assert cmds[0] == "/x/not-browser-handler session-start" and len(cmds) == 2
+
+
+def test_settings_inexistente(tmp_path, mkhost):
+    p = tmp_path / "nested" / "s.json"
+    host = mkhost(env={"BROWSER_HANDLER_CLAUDE_SETTINGS": str(p)})
+    assert S.setup(["--settings-only", "remove"], host) == 0
+    assert not p.exists()
+    d = settings_run("add", host, p)
+    assert d["permissions"]["allow"] == ALLOW
+    settings_run("remove", host, p)
+    assert json.loads(p.read_text()) == {}
+
+
+def test_settings_only_modo_invalido(mkhost):
+    assert S.setup(["--settings-only", "x"], mkhost()) == 2
+
+
+def test_windows_hook_usa_el_shim_exe_entre_comillas(settings, mkhost, tmp_path):
+    scripts = r"C:\Users\Ana Pérez\bh\.venv\Scripts"
+    d = settings_run("add", mkhost("win32", scripts_dir=scripts), settings)
+    assert hook_cmds(d, "SessionStart") == [f'"{scripts}\\browser-handler.exe" session-start']
+    d = settings_run("add", mkhost("win32", scripts_dir=scripts), settings)
+    assert len(hook_cmds(d, "SessionStart")) == 1
+    settings_run("remove", mkhost("win32", scripts_dir=scripts), settings)
+    assert "SessionStart" not in json.loads(settings.read_text()).get("hooks", {})
+
+
+# --- autostart ---------------------------------------------------------------------------------------
+
+def test_macos_setup_escribe_plist_y_relanza_el_icono(home, mkhost, settings):
+    host = mkhost("darwin")
+    assert S.setup([], host) == 0
+    plist = home / "Library/LaunchAgents" / f"{LABEL}.plist"
+    text = plist.read_text()
+    assert f"<string>{REPO}/bin/browser-handler-menubar</string>" in text
+    assert "<key>SuccessfulExit</key><false/>" in text
+    target = f"gui/{os.getuid()}/{LABEL}"
+    assert f"launchctl kickstart -k {target}" in host.calls
+    # The kickstart comes after loading the LaunchAgent.
+    boot = next(i for i, c in enumerate(host.calls) if c.startswith("launchctl bootstrap "))
+    assert host.calls.index(f"launchctl kickstart -k {target}") > boot
+    assert os.readlink(home / ".local/bin/browser-handler") == str(REPO / "bin/browser-handler")
+    assert os.readlink(home / ".claude/skills/browser-handler") == str(REPO / "skills/browser-handler")
+    assert hook_cmds(json.loads(settings.read_text()), "SessionStart") == \
+        [f"{home}/.local/bin/browser-handler session-start"]
+    assert host.spawned == [] and host.killed == []
+
+    # Idempotent; uninstall removes plist, links and hooks
+    assert S.setup([], host) == 0
+    assert S.uninstall([], host) == 0
+    assert not plist.exists()
+    assert not os.path.lexists(home / ".local/bin/browser-handler")
+    assert not os.path.lexists(home / ".claude/skills/browser-handler")
+    assert f"launchctl bootout {target}" in host.calls
+    assert "SessionStart" not in json.loads(settings.read_text())["hooks"]
+
+
+def test_launch_agents_dir_por_env(tmp_path, mkhost, home):
+    d = tmp_path / "agents"
+    assert S.setup([], mkhost("darwin", env={"BROWSER_HANDLER_LAUNCH_AGENTS": str(d)})) == 0
+    assert (d / f"{LABEL}.plist").exists()
+    assert not (home / "Library").exists()
+
+
+def test_linux_desktop_y_relanzamiento(home, mkhost):
+    procs = {4242: ["/usr/bin/python3", "/r/bin/browser-handler-menubar"], 7: ["bash"]}
+    host = mkhost("linux", procs=procs, env={"DISPLAY": ":0"})
+    assert S.setup([], host) == 0
+    desk = home / ".config/autostart/browser-handler-tray.desktop"
+    text = desk.read_text()
+    assert "[Desktop Entry]" in text and f"{REPO}/bin/browser-handler-menubar" in text
+    assert host.killed == [4242]
+    assert host.spawned == [host.tray_argv()]
+    assert host.calls == []  # no launchctl on Linux
+    assert S.uninstall([], host) == 0
+    assert not desk.exists()
+    assert host.killed == [4242, 4242]
+
+
+def test_linux_sin_display_no_lanza_icono(tmp_path, mkhost):
+    d = tmp_path / "auto"
+    host = mkhost("linux", env={"BROWSER_HANDLER_AUTOSTART_DIR": str(d)})
+    assert S.setup([], host) == 0
+    assert (d / "browser-handler-tray.desktop").exists()
+    assert host.spawned == []
+
+
+def test_xdg_config_home(tmp_path, home):
+    assert A.xdg_autostart_dir({"XDG_CONFIG_HOME": str(tmp_path / "c")}, str(home)) == str(tmp_path / "c/autostart")
+
+
+def test_desktop_exec_cita_rutas_con_espacios():
+    assert 'Exec="/a b/python" /r/x\n' in A.desktop_entry(["/a b/python", "/r/x"])
+
+
+def test_windows_valor_run_en_hkcu(mkhost, tmp_path):
+    reg = FakeWinreg()
+    host = mkhost("win32", winreg=reg, scripts_dir=str(tmp_path))
+    assert S.setup([], host) == 0
+    key = ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run", "browser-handler-tray")
+    assert "browser-handler-menubar" in reg.values[key]
+    assert host.spawned == [host.tray_argv()]
+    assert S.uninstall([], host) == 0
+    assert key not in reg.values
+    assert S.uninstall([], host) == 0  # missing value is fine
+
+
+# --- prerequisites and migration ---------------------------------------------------------------------
+
+def test_python_viejo_falla_diciendo_que_hace_falta(mkhost, capsys, home):
+    assert S.setup([], mkhost(version=(3, 9))) == 1
+    assert "needs Python ≥ 3.10" in capsys.readouterr().err
+    assert not (home / ".local").exists()
+
+
+def test_faltan_npx_y_navegador_avisa_sin_comandos_de_instalacion(mkhost, capsys):
+    host = mkhost("linux", env={"BROWSER_HANDLER_INSTALLED": ""})
+    host.which = lambda c: None
+    assert S.setup([], host) == 0
+    err = capsys.readouterr().err
+    assert "needs Node.js with npx" in err
+    assert "needs a Chromium-based browser (Chrome, Brave or Chromium)" in err
+    for word in ("apt", "brew", "winget", "install "):
+        assert word not in err
+
+
+def test_migra_browser_dev(home, mkhost):
+    share, state = home / ".local/share/browser-dev", home / ".local/state/browser-dev"
+    (share / "chrome").mkdir(parents=True)
+    state.mkdir(parents=True)
+    (state / "pid").write_text("555 chrome\n")
+    agents = home / "Library/LaunchAgents"
+    agents.mkdir(parents=True)
+    (agents / "io.github.mvisca.browser-dev-menubar.plist").write_text("x")
+    (home / ".local/bin").mkdir(parents=True)
+    os.symlink("/nowhere", home / ".local/bin/browser-dev")
+    host = mkhost("darwin", procs={555: ["chrome", f"--user-data-dir={share}/chrome"]})
+    assert S.setup([], host) == 0
+    assert host.killed == [555]
+    assert (home / ".local/share/browser-handler/chrome").is_dir()
+    assert (home / ".local/state/browser-handler").is_dir()
+    assert not share.exists() and not state.exists()
+    assert not (agents / "io.github.mvisca.browser-dev-menubar.plist").exists()
+    assert not os.path.lexists(home / ".local/bin/browser-dev")
+    assert f"launchctl bootout gui/{os.getuid()}/io.github.mvisca.browser-dev-menubar" in host.calls
+
+
+def test_migra_chrome_dev(home, mkhost):
+    prof = home / ".local/share/chrome-dev/profile"
+    prof.mkdir(parents=True)
+    (prof / "Prefs").write_text("{}")
+    host = mkhost("linux")
+    assert S.setup([], host) == 0
+    assert (home / ".local/share/browser-handler/chrome/Prefs").exists()
+    assert not (home / ".local/share/chrome-dev").exists()
+    assert host.killed == []
+
+
+def test_skill_propia_del_usuario_no_se_toca(home, mkhost):
+    own = home / ".claude/skills/browser-handler"
+    own.mkdir(parents=True)
+    assert S.setup([], mkhost("linux")) == 0
+    assert own.is_dir() and not own.is_symlink()
+    assert S.uninstall([], mkhost("linux")) == 0
+    assert own.is_dir()
+
+
+# --- install.sh: thin wrapper ------------------------------------------------------------------------
+
+def test_install_sh_es_un_wrapper_fino():
+    text = (REPO / "install.sh").read_text()
+    for gone in ("launchctl", "LaunchAgents", "settings.json", "<plist"):
+        assert gone not in text
+    assert 'bin/browser-handler" setup' in text and 'bin/browser-handler" uninstall' in text
+
+
+@pytest.mark.skipif(WIN, reason="install.sh is macOS/Linux only")
+def test_install_sh_pasa_argumentos_a_setup(tmp_path, home, settings):
+    # Fake uv (the venv already exists): only --settings-only, which touches nothing but the settings file.
     fake = tmp_path / "fakebin"
     fake.mkdir()
-    log = tmp_path / "launchctl.log"
-    for name, body in (
-        ("launchctl", f'printf "%s\\n" "$*" >> "{log}"\nexit 0'),
-        ("uv", "exit 0"),
-        ("uname", "echo Darwin"),
-    ):
-        p = fake / name
-        p.write_text(f"#!/bin/bash\n{body}\n")
-        p.chmod(0o755)
+    write_fake(fake, "uv", "import sys; sys.exit(0)\n")
     env = dict(os.environ, HOME=str(home), BROWSER_HANDLER_CLAUDE_SETTINGS=str(settings),
-               PATH=f"{fake}:{os.environ['PATH']}")
-    subprocess.run([str(REPO / "install.sh")], env=env, check=True, capture_output=True)
-    calls = log.read_text().splitlines()
-    target = f"gui/{os.getuid()}/io.github.mvisca.browser-handler-menubar"
-    assert f"kickstart -k {target}" in calls
-    # The kickstart comes after loading the LaunchAgent.
-    boot = next(i for i, c in enumerate(calls) if c.startswith("bootstrap "))
-    assert calls.index(f"kickstart -k {target}") > boot
+               PATH=f"{fake}{os.pathsep}{os.environ['PATH']}")
+    subprocess.run([str(REPO / "install.sh"), "--settings-only", "add"], env=env, check=True)
+    d = json.loads(settings.read_text())
+    assert hook_cmds(d, "SessionStart") == [f"{home}/.local/bin/browser-handler session-start"]

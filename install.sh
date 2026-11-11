@@ -1,177 +1,30 @@
 #!/bin/bash
-# Installs browser-handler (CLI in ~/.local/bin) and its menu bar icon (LaunchAgent at login).
-#   ./install.sh               install or reinstall (migrates a previous chrome-dev or browser-dev install)
-#   ./install.sh --uninstall   removes the link, the LaunchAgent and the hooks/permissions in ~/.claude/settings.json
-#                              (does not delete profiles or the venv)
-#   ./install.sh --settings-only [add|remove]   only Claude Code hooks/permissions (tests)
-# Runnable from any directory: resolves its own path.
+# Thin wrapper (macOS/Linux): creates the repo's .venv (uv, else python3), installs requirements and runs
+# `browser-handler setup`, which does the actual install (CLI link, skill, hooks, icon autostart).
+#   ./install.sh                                install or reinstall (migrates older installs)
+#   ./install.sh --uninstall                    browser-handler uninstall (keeps profiles and the venv)
+#   ./install.sh --settings-only [add|remove]   only Claude Code hooks/permissions
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
-LABEL="io.github.mvisca.browser-handler-menubar"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-LINK="$HOME/.local/bin/browser-handler"
-SKILL_LINK="$HOME/.claude/skills/browser-handler"   # global skill, versioned in the repo's skills/
-DOMAIN="gui/$(id -u)"
-SETTINGS="${BROWSER_HANDLER_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
+PY="$REPO/.venv/bin/python"
 
-# browser-handler SessionStart/SessionEnd hooks and allow/ask permissions in ~/.claude/settings.json; idempotent.
-# add | remove. Keeps the rest of the file and its format (indent 2).
-claude_settings() {
-  [ -f "$SETTINGS" ] || { [ "$1" = add ] && echo '{}' >"$SETTINGS" || return 0; }
-  /usr/bin/python3 - "$1" "$SETTINGS" "$LINK" <<'PY'
-import json, sys
-mode, path, link = sys.argv[1:]
-d = json.load(open(path))
-hooks = d.setdefault("hooks", {})
-for event, arg in (("SessionStart", "session-start"), ("SessionEnd", "session-end")):
-    cmd = f"{link} {arg}"
-    old = f"{link[:-len('browser-handler')]}browser-dev {arg}"  # previous name
-    groups = [g for g in hooks.get(event, [])
-              if not any(h.get("command") in (cmd, old) for h in g.get("hooks", []))]
-    if mode == "add":
-        groups.append({"hooks": [{"type": "command", "command": cmd, "timeout": 10}]})
-    if groups:
-        hooks[event] = groups
-    else:
-        hooks.pop(event, None)
-# Queries and startup without prompt; anything that relaxes protection or writes config, with prompt.
-rules = {
-    "allow": ["start", "stop", "status", "list", "sessions", "log", "actions", "pause"],
-    "ask": ["resume", "whitelist", "clean", "mcp", "ports"],
-}
-perms = d.setdefault("permissions", {})
-for kind, subs in rules.items():
-    lst = perms.setdefault(kind, [])
-    new = [f"Bash(browser-handler {s}*)" for s in subs]
-    old = ["Bash(browser-dev *)", "Bash(browser-handler *)"]  # previous rules
-    lst[:] = [r for r in lst if r not in new + old]
-    if mode == "add":
-        lst.extend(new)
-    if not lst:
-        perms.pop(kind)
-if not perms:
-    d.pop("permissions")
-if not hooks:
-    d.pop("hooks")
-open(path, "w").write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
-PY
-}
-
-if [ "${1:-}" = --settings-only ]; then
-  case "${2:-add}" in add|remove) ;; *) echo "usage: $0 --settings-only [add|remove]" >&2; exit 2 ;; esac
-  mkdir -p "$(dirname "$SETTINGS")"
-  claude_settings "${2:-add}"
-  exit 0
+if [ ! -x "$PY" ]; then
+  if command -v uv >/dev/null 2>&1; then
+    uv venv -q --python '>=3.10' "$REPO/.venv"
+  elif command -v python3 >/dev/null 2>&1 && python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+    python3 -m venv "$REPO/.venv"
+  else
+    echo "browser-handler: needs Python >= 3.10" >&2
+    exit 1
+  fi
 fi
-
-if [ "${1:-}" = --uninstall ]; then
-  claude_settings remove
-  if [ "$(uname)" = Darwin ]; then
-    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-    rm -f "$PLIST"
-  fi
-  [ -L "$LINK" ] && rm -f "$LINK"
-  [ -L "$SKILL_LINK" ] && rm -f "$SKILL_LINK"
-  echo "browser-handler: uninstalled"
-  exit 0
-fi
-
-# Migration from chrome-dev: close its instance, move the profile to browser-handler/chrome, remove the old bits.
-OLD_LABEL="io.github.mvisca.chrome-dev-menubar"
-if [ -f "$HOME/.local/state/chrome-dev/pid" ] || [ -e "$HOME/.local/share/chrome-dev" ]; then
-  launchctl bootout "$DOMAIN/$OLD_LABEL" 2>/dev/null || true
-  rm -f "$HOME/Library/LaunchAgents/$OLD_LABEL.plist"
-  old_pid=$(cat "$HOME/.local/state/chrome-dev/pid" 2>/dev/null || true)
-  if [ -n "$old_pid" ] && ps -p "$old_pid" -ww -o command= | grep -qF -- "--user-data-dir=$HOME/.local/share/chrome-dev/profile"; then
-    kill -TERM "$old_pid"
-    for _ in $(seq 1 20); do kill -0 "$old_pid" 2>/dev/null || break; sleep 0.5; done
-  fi
-  if [ -d "$HOME/.local/share/chrome-dev/profile" ] && [ ! -e "$HOME/.local/share/browser-handler/chrome" ]; then
-    mkdir -p "$HOME/.local/share/browser-handler"
-    mv "$HOME/.local/share/chrome-dev/profile" "$HOME/.local/share/browser-handler/chrome"
-  fi
-  rmdir "$HOME/.local/share/chrome-dev" 2>/dev/null || true
-  rm -rf "$HOME/.local/state/chrome-dev"
-  [ -L "$HOME/.local/bin/chrome-dev" ] && rm -f "$HOME/.local/bin/chrome-dev"
-  echo "browser-handler: migrated from chrome-dev"
-fi
-
-# Migration from browser-dev (previous name): close its instance, move profiles and state, remove the old bits.
-OLD_LABEL="io.github.mvisca.browser-dev-menubar"
-OLD_SHARE="$HOME/.local/share/browser-dev"
-OLD_STATE="$HOME/.local/state/browser-dev"
-if [ -e "$OLD_SHARE" ] || [ -e "$OLD_STATE" ] || [ -f "$HOME/Library/LaunchAgents/$OLD_LABEL.plist" ]; then
-  launchctl bootout "$DOMAIN/$OLD_LABEL" 2>/dev/null || true
-  rm -f "$HOME/Library/LaunchAgents/$OLD_LABEL.plist"
-  old_pid=$(cut -d' ' -f1 "$OLD_STATE/pid" 2>/dev/null || true)
-  if [ -n "$old_pid" ] && ps -p "$old_pid" -ww -o command= | grep -qF -- "--user-data-dir=$OLD_SHARE/"; then
-    kill -TERM "$old_pid"
-    for _ in $(seq 1 20); do kill -0 "$old_pid" 2>/dev/null || break; sleep 0.5; done
-    rm -f "$OLD_STATE/pid"
-  fi
-  if [ -d "$OLD_SHARE" ] && [ ! -e "$HOME/.local/share/browser-handler" ]; then
-    mv "$OLD_SHARE" "$HOME/.local/share/browser-handler"
-  fi
-  if [ -d "$OLD_STATE" ] && [ ! -e "$HOME/.local/state/browser-handler" ]; then
-    mv "$OLD_STATE" "$HOME/.local/state/browser-handler"
-  fi
-  rm -rf "$OLD_SHARE" "$OLD_STATE"
-  [ -L "$HOME/.local/bin/browser-dev" ] && rm -f "$HOME/.local/bin/browser-dev"
-  echo "browser-handler: migrated from browser-dev"
-fi
-
-chmod +x "$REPO/bin/browser-handler"
-for f in browser-handler-proxy browser-handler-approve; do
-  [ -f "$REPO/bin/$f" ] && chmod +x "$REPO/bin/$f"
-done
-mkdir -p "$HOME/.local/bin" "$HOME/.local/state/browser-handler"
-[ "$(uname)" = Darwin ] && mkdir -p "$(dirname "$PLIST")"
-ln -sfn "$REPO/bin/browser-handler" "$LINK"
-mkdir -p "$(dirname "$SKILL_LINK")"
-[ -e "$SKILL_LINK" ] && [ ! -L "$SKILL_LINK" ] || ln -sfn "$REPO/skills/browser-handler" "$SKILL_LINK"
-
 if command -v uv >/dev/null 2>&1; then
-  [ -x "$REPO/.venv/bin/python" ] || uv venv -q "$REPO/.venv"
-  uv pip install -q --python "$REPO/.venv/bin/python" -r "$REPO/requirements.txt"
+  uv pip install -q --python "$PY" -r "$REPO/requirements.txt"
 else
-  [ -x "$REPO/.venv/bin/python" ] || python3 -m venv "$REPO/.venv"
-  "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
+  "$PY" -m pip install -q -r "$REPO/requirements.txt"
 fi
 
-# Linux: no menu bar icon or LaunchAgent; the approval dialog uses zenity.
-if [ "$(uname)" != Darwin ]; then
-  claude_settings add
-  echo "browser-handler: installed (CLI: $LINK)"
-  exit 0
-fi
-
-# KeepAlive only if it dies with an error: quitting from the icon leaves it closed until next login.
-cat >"$PLIST" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$LABEL</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>$REPO/.venv/bin/python</string>
-    <string>$REPO/bin/browser-handler-menubar</string>
-  </array>
-  <key>EnvironmentVariables</key>
-  <dict><key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
-  <key>RunAtLoad</key><true/>
-  <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
-  <key>StandardErrorPath</key><string>$HOME/.local/state/browser-handler/menubar.log</string>
-</dict>
-</plist>
-EOF
-
-launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-# bootout is asynchronous: bootstrap before it unloads fails with "5: Input/output error"
-for i in $(seq 1 20); do launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
-for i in 1 2 3; do launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null && break; sleep 1; done \
-  || launchctl bootstrap "$DOMAIN" "$PLIST"
-# Relaunches the icon so it uses the freshly installed code; doesn't fail if the agent isn't loaded.
-launchctl kickstart -k "$DOMAIN/$LABEL" 2>/dev/null || true
-claude_settings add
-echo "browser-handler: installed (CLI: $LINK · icon: $LABEL)"
+case "${1:-}" in
+  --uninstall) shift; exec "$PY" "$REPO/bin/browser-handler" uninstall "$@" ;;
+  *) exec "$PY" "$REPO/bin/browser-handler" setup "$@" ;;
+esac
