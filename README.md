@@ -214,10 +214,11 @@ pause is global: it affects all instances.
 | Pause + `PAUSA` | Model paused |
 | Triangle + `EXPUESTO` | Some browser (own or foreign) listens outside `127.0.0.1` |
 
-The menu shows each instance with its session's name and color (port, tabs,
-pending approvals); its submenu lists the tabs (choosing one brings that
-browser and tab to the front) and Detener. It also shows other
-browsers with a debugging port, the Claude Code sessions and the profiles
+The menu shows one line per Claude Code session, with its name, color and
+project; if it has a browser, also its port, tabs and pending approvals, and a
+submenu with the tabs (choosing one brings that browser and tab to the front)
+and Detener. Instances without a live session follow. It also shows other
+browsers with a debugging port and the profiles that belong to no live session,
 with their size, and offers Iniciar (per browser), Pausar/Reanudar,
 Limpiar perfiles (with confirmation), Ver acciones and Ver log.
 

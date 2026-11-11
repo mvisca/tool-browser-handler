@@ -103,8 +103,7 @@ def test_menu_vacio(mb):
     items = mb.menu_model(state())
     t = titles(items)
     assert "browser-handler parado (puerto 9222)" in t
-    assert "Sin sesiones de Claude Code" in t
-    assert "Sin perfiles guardados" in t
+    assert not any(x.startswith(("Sin sesiones", "Perfiles guardados")) for x in t)
     start = find(items, "Iniciar")
     assert [(x["title"], x["action"], x["arg"]) for x in start["sub"]] == [
         ("Chrome  (por defecto)", "start:", "chrome"), ("Brave", "start:", "brave")]
@@ -163,7 +162,7 @@ def test_menu_sesiones_y_perfiles(mb):
               profiles=[{"name": "chrome", "kb": 2048}, {"name": "chrome.admin", "kb": 1024}])
     items = mb.menu_model(s)
     t = titles(items)
-    assert "Sesiones de Claude Code: 1" in t and "   proj · pid 42" in t
+    assert "proj · sin navegador" in t
     assert "Perfiles guardados: 2 · 3 MB" in t
     clean = find(items, "Limpiar perfiles")
     assert [(x["title"], x["arg"]) for x in clean["sub"]] == [
@@ -180,17 +179,21 @@ def test_menu_pestanas_de_la_instancia(mb):
     assert sub[2] == mb.SEP and sub[3]["title"] == "Detener"
 
 
-def test_menu_color_de_sesion_y_dueno_del_perfil(mb):
-    i = dict(inst("brave.s42", 9226), session="api", color="green")
-    s = state(instances=[i], sessions=[{"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": "green"},
-                                       {"id": "y", "pid": 43, "cwd": "/tmp/otro", "name": "web"}],
-              profiles=[{"name": "brave.s42", "kb": 2048}])
+def test_menu_una_linea_por_sesion(mb):
+    """Cada sesión sale una vez: con navegador (puerto, pestañas, submenú) o atenuada «sin navegador»;
+    sus perfiles no se repiten abajo; las instancias y perfiles sin sesión viva sí."""
+    i = dict(inst("brave.s42", 9226), color="green")
+    s = state(instances=[i, inst("brave.s7", 9228)],
+              sessions=[{"id": "y", "pid": 43, "cwd": "/tmp/otro", "name": "web"},
+                        {"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": "green"}],
+              profiles=[{"name": "brave.s42", "kb": 2048}, {"name": "brave.s7", "kb": 1024},
+                        {"name": "chrome.admin", "kb": 1024}])
     items = mb.menu_model(s)
     t = titles(items)
-    assert "● api · brave · :9226 · 1 pestaña" in t
-    assert find(items, "● api · brave")["color"] == "green"
-    assert "   ● api · proj · pid 42" in t and "   web · otro · pid 43" in t
-    assert "   brave.s42 (api) · 2 MB" in t
+    assert t[:3] == ["● api · proj · :9226 · 1 pestaña", "web · otro · sin navegador", "brave.s7 · :9228 · 1 pestaña"]
+    assert items[0]["color"] == "green" and items[0]["sub"][-1]["title"] == "Detener"
+    assert items[1]["sub"] is None and not items[1]["enabled"]
+    assert "Perfiles guardados: 2 · 2 MB" in t and "   brave.s42 · 2 MB" not in t
 
 
 def test_menu_ver_acciones_y_log(mb, state_dir):
@@ -214,5 +217,4 @@ def test_menu_nombre_de_sesion(mb):
     s = state(instances=[i], sessions=[{"id": "x", "pid": 42, "agent": "claude", "cwd": "/tmp/proj",
                                         "name": "Browser-handler"}])
     t = titles(mb.menu_model(s))
-    assert "Browser-handler · chrome · :9226 · 1 pestaña" in t
-    assert "   Browser-handler · proj · pid 42" in t
+    assert t[0] == "Browser-handler · proj · :9226 · 1 pestaña"

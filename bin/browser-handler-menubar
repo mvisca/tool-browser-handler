@@ -96,11 +96,28 @@ def dot(color):
     return "● " if color else ""
 
 
-def instance_title(i):
-    who = f"{dot(i.get('color'))}{i['session']} · {i.get('browser') or i['name']}" if i.get("session") else i["name"]
-    t = f"{who} · :{i['port']} · {plural(i['tabs'], 'pestaña')}"
+def owner_pid(name):
+    """pid de la sesión dueña de una instancia o perfil de sesión (<navegador>.s<pid>), o None."""
+    head, sep, pid = name.rpartition(".s")
+    return int(pid) if sep and head and pid.isdigit() else None
+
+
+def with_pending(t, i):
     n = len(i.get("pending") or [])
     return t + (f" · {plural(n, 'pendiente')}" if n else "")
+
+
+def session_title(x, i=None):
+    """Una línea por sesión de Claude Code: nombre, proyecto y, si tiene navegador, puerto y pestañas."""
+    name = f"{x['name']} · " if x.get("name") else ""
+    t = f"{dot(x.get('color'))}{name}{Path(x['cwd']).name or x['cwd']}"
+    if i is None:
+        return t + " · sin navegador"
+    return with_pending(f"{t} · :{i['port']} · {plural(i['tabs'], 'pestaña')}", i)
+
+
+def instance_title(i):
+    return with_pending(f"{i['name']} · :{i['port']} · {plural(i['tabs'], 'pestaña')}", i)
 
 
 def tabs_menu(i):
@@ -118,13 +135,26 @@ def menu_model(s, busy=False):
         return [item("browser-handler: no se pudo leer el estado"), SEP, item("Salir", "quit:")]
     m = []
     insts = s.get("instances", [])
-    if insts:
-        for i in insts:
-            m.append(item(instance_title(i), sub=None if busy else tabs_menu(i) + [item("Detener", "stop:", i["name"])],
-                          color=i.get("color")))
-            for p in i.get("pending") or []:
-                m.append(item(f"   esperando aprobación: {p['method']}"))
-    else:
+    sessions = s.get("sessions", [])
+    by_owner = {owner_pid(i["name"]): i for i in insts if owner_pid(i["name"])}
+    live = {x["pid"] for x in sessions}
+
+    def add_instance(title, i, color=None):
+        m.append(item(title, sub=None if busy else tabs_menu(i) + [item("Detener", "stop:", i["name"])], color=color))
+        for p in i.get("pending") or []:
+            m.append(item(f"   esperando aprobación: {p['method']}"))
+
+    # Una línea por sesión (primero las que tienen navegador); después las instancias sin sesión viva
+    for x in sorted(sessions, key=lambda x: x["pid"] not in by_owner):
+        i = by_owner.get(x["pid"])
+        if i:
+            add_instance(session_title(x, i), i, x.get("color"))
+        else:
+            m.append(item(session_title(x), color=x.get("color")))
+    for i in insts:
+        if owner_pid(i["name"]) not in live:
+            add_instance(instance_title(i), i)
+    if not sessions and not insts:
         m.append(item(f"browser-handler parado (puerto {s['port']})"))
     if s.get("paused"):
         m.append(item("PAUSA: el modelo no puede actuar"))
@@ -134,26 +164,13 @@ def menu_model(s, busy=False):
         for o in others:
             mark = "⚠ EXPUESTO · " if o["exposed"] else ""
             m.append(item(f"   {mark}{o['name']} · pid {o['pid']} · {o['addr']}"))
-    m.append(SEP)
-    sessions = s.get("sessions", [])
-    if sessions:
-        m.append(item(f"Sesiones de Claude Code: {len(sessions)}"))
-        for x in sessions:
-            name = f"{x['name']} · " if x.get("name") else ""
-            m.append(item(f"   {dot(x.get('color'))}{name}{Path(x['cwd']).name or x['cwd']} · pid {x['pid']}",
-                          color=x.get("color")))
-    else:
-        m.append(item("Sin sesiones de Claude Code"))
     profiles = s.get("profiles", [])
-    if profiles:
-        total = sum(p["kb"] for p in profiles) // 1024
-        m.append(item(f"Perfiles guardados: {len(profiles)} · {total} MB"))
-        names = {str(x["pid"]): x.get("name") for x in sessions}
-        for p in profiles:
-            owner = names.get(p["name"].rpartition(".s")[2]) if ".s" in p["name"] else None
-            m.append(item(f"   {p['name']}{f' ({owner})' if owner else ''} · {p['kb'] // 1024} MB"))
-    else:
-        m.append(item("Sin perfiles guardados"))
+    # Los perfiles de una sesión viva ya se ven en su línea: aquí solo los de nombre y los sin sesión
+    loose = [p for p in profiles if owner_pid(p["name"]) not in live]
+    if loose:
+        m += [SEP, item(f"Perfiles guardados: {len(loose)} · {sum(p['kb'] for p in loose) // 1024} MB")]
+        for p in loose:
+            m.append(item(f"   {p['name']} · {p['kb'] // 1024} MB"))
     m.append(SEP)
     if busy:
         m.append(item("Trabajando…"))
@@ -215,7 +232,7 @@ if objc is not None:
             if sep != -1:
                 s.addAttributes_range_(attr(reg, secondary), (sep, len(title) - sep))
             return s
-        if title.startswith(("Sesiones de Claude Code:", "Perfiles guardados:", "Otros con puerto")):
+        if title.startswith(("Perfiles guardados:", "Otros con puerto")):
             s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, label))
             paren = title.find(" (")
             if paren != -1:
