@@ -9,6 +9,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+import psutil
+
 METHOD_RE = re.compile(r"^[A-Z][A-Za-z]+\.[A-Za-z]+\*?$")
 TTL_RE = re.compile(r"^#\s*ttl\s+(\S+)\s+(\d+)\s*$")
 WRITE_TTL = 5 * 86400   # 5 days: writes and general interaction
@@ -325,8 +327,20 @@ class Gate:
 
     @staticmethod
     def _kill(proc):
-        # Kill the whole group: the approver may have children (osascript, sleep)
+        # Kill the approver's whole tree: it may have children (dialog, osascript, zenity)
         try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
-            pass
+            root = psutil.Process(proc.pid)
+            tree = root.children(recursive=True) + [root]
+        except psutil.Error:
+            tree = []
+        for p in tree:
+            try:
+                p.kill()
+            except psutil.Error:
+                pass
+        # POSIX: also the session group, for children already detached from the tree
+        if hasattr(os, "killpg"):
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass

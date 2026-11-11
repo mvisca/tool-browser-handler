@@ -1,15 +1,25 @@
-#!/bin/bash
-# Fake approver: <instance> <method> <params-summary>. Answer in FAKE_ANSWER.
-set -euo pipefail
+#!/usr/bin/env python3
+"""Fake approver: <instance> <method> <params-summary>. Answer in FAKE_ANSWER (N/Y/A/…, or "hang").
+FAKE_APPROVER_LOG: file where each method is appended. FAKE_APPROVER_CHILD: with "hang", also start a
+sleeping child process and write its pid to that file (to check that the whole tree is killed)."""
+import os
+import subprocess
+import sys
+import time
 
-metodo="${2:-}"
-if [ -n "${FAKE_APPROVER_LOG:-}" ]; then
-  echo "$metodo" >> "$FAKE_APPROVER_LOG"
-fi
+method = sys.argv[2] if len(sys.argv) > 2 else ""
+log = os.environ.get("FAKE_APPROVER_LOG")
+if log:
+    with open(log, "a") as f:
+        f.write(method + "\n")
 
-answer="${FAKE_ANSWER:-N}"
-if [ "$answer" = "hang" ]; then
-  sleep 3600
-  exit 0
-fi
-echo "$answer"
+answer = os.environ.get("FAKE_ANSWER", "N")
+if answer == "hang":
+    child = os.environ.get("FAKE_APPROVER_CHILD")
+    if child:
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(3600)"])
+        with open(child, "w") as f:
+            f.write(str(p.pid))
+    time.sleep(3600)
+    sys.exit(0)
+print(answer)
