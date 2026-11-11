@@ -122,7 +122,7 @@ KNOWN = {
     "Runtime.getIsolateId": ("Read an internal identifier", B),
     "Input.dispatchMouseEvent": (f"Use the mouse ({g('type', '?')})", M),
     "Input.dispatchKeyEvent": (f"Press a key ({g('key') or g('text') or '?'})", M),
-    "Input.insertText": (f"Type «{g('text', '')}»", M),
+    "Input.insertText": (f'Type "{g("text", "")}"', M),
     "Target.createTarget": ("Open a new tab", B),
     "Target.closeTarget": ("Close a tab", M),
     "Target.getDevToolsTarget": ("Read tab information", B),
