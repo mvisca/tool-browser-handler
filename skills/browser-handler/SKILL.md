@@ -1,65 +1,65 @@
 ---
 name: browser-handler
-description: Manejar el navegador de desarrollo de browser-handler (Chrome/Brave/Chromium aislado, detrás de un proxy con aprobación humana) vía las tools mcp__browser-handler*__. Usar cuando haya que abrir, probar, depurar o medir una web en un navegador de desarrollo (localhost, rendimiento, red, consola, emulación), cuando falten las tools mcp__browser-handler__*, cuando una tool del navegador dé error o timeout, o al repartir trabajo de navegador entre subagentes. No usar para actuar en las cuentas reales del usuario (eso es Claude in Chrome).
+description: Drive the browser-handler development browser (isolated Chrome/Brave/Chromium, behind a proxy with human approval) via the mcp__browser-handler*__ tools. Use when you need to open, test, debug or measure a website in a development browser (localhost, performance, network, console, emulation), when the mcp__browser-handler__* tools are missing, when a browser tool returns an error or timeout, or when splitting browser work across subagents. Do not use to act on the user's real accounts (that is Claude in Chrome).
 ---
 
 # browser-handler
 
-Navegador de desarrollo con perfil propio (sin las cuentas ni contraseñas del usuario). Cada comando CDP pasa por un proxy: lectura en whitelist pasa sola; acciones (navegar, clic, escribir, JS, capturas…) abren un diálogo del SO donde el humano responde N/Y/A. Todo queda en un log. Repo y README: `~/code/setup/tool-browser-handler`.
+Development browser with its own profile (without the user's accounts or passwords). Every CDP command goes through a proxy: whitelisted reads pass on their own; actions (navigating, clicking, typing, JS, screenshots…) open an OS dialog where the human answers N/Y/A. Everything is logged. Repo and README: `~/code/setup/tool-browser-handler`.
 
-## 1. Comprobar disponibilidad
+## 1. Check availability
 
-- Un solo servidor: `browser-handler`, tools `mcp__browser-handler__*`. ¿Están en esta sesión? → usarlas (paso 3).
-- Cada sesión de agente tiene su propia instancia: `<navegador por defecto>.s<pid del agente>` (p. ej. `brave.s4821`). Arranca sola al iniciar la sesión; no hace falta `browser-handler start`.
-- La instancia de sesión es efímera: perfil nuevo, puerto libre de 9225–9231. Al cerrar la sesión se borran el perfil y el puerto. Otras sesiones no la ven. La pestaña 1 (nombre de la sesión) es del proxy y no aparece en `list_pages`: no buscarla ni cerrarla.
-- Si no hay tools `mcp__browser-handler__*`:
-  1. `browser-handler mcp on <raíz del proyecto>`, sin `--instance` (es lo recomendado). Pide permiso: es `ask`.
-  2. Avisar al usuario: el servidor se carga en la próxima sesión de Claude Code en ese proyecto (o probar `/mcp` para reconectar). No hay forma de cargarlo en la sesión actual sin eso.
-- Estado: `browser-handler status` (instancias, puertos, pausa, pendientes). Diagnóstico: `browser-handler doctor` (sección 4).
+- A single server: `browser-handler`, tools `mcp__browser-handler__*`. Are they in this session? → use them (step 3).
+- Each agent session has its own instance: `<default browser>.s<agent pid>` (e.g. `brave.s4821`). It starts on its own when the session starts; no need for `browser-handler start`.
+- The session instance is ephemeral: new profile, free port in 9225–9231. When the session closes, the profile and the port are deleted. Other sessions do not see it. Tab 1 (session name) belongs to the proxy and does not appear in `list_pages`: do not look for it or close it.
+- If there are no `mcp__browser-handler__*` tools:
+  1. `browser-handler mcp on <project root>`, without `--instance` (the recommended way). It asks for permission: it is `ask`.
+  2. Tell the user: the server is loaded in the next Claude Code session in that project (or try `/mcp` to reconnect). There is no way to load it in the current session without that.
+- Status: `browser-handler status` (instances, ports, pause, pending approvals). Diagnostics: `browser-handler doctor` (section 4).
 
-## 2. Elegir el modo
+## 2. Choose the mode
 
-**Solo (un agente)** — lo normal. Usar las tools directamente. La sesión ya está aislada de las demás.
+**Solo (one agent)** — the usual case. Use the tools directly. The session is already isolated from the others.
 
-**Varios subagentes, misma instancia** — los subagentes heredan el servidor MCP de la sesión padre, así que comparten su instancia y su perfil (cookies, sesiones).
-- Cada subagente abre su propia pestaña (`new_page`) y trabaja solo en ella (`select_page` con su id antes de cada bloque de acciones); nunca cerrar pestañas ajenas.
-- Los diálogos de aprobación son de a uno para todos: más agentes = cola de aprobaciones. Agrupar acciones y evitar pasos innecesarios.
+**Several subagents, same instance** — subagents inherit the parent session's MCP server, so they share its instance and its profile (cookies, sessions).
+- Each subagent opens its own tab (`new_page`) and works only in it (`select_page` with its id before each block of actions); never close other agents' tabs.
+- Approval dialogs come one at a time for everyone: more agents = approval queue. Batch actions and avoid unnecessary steps.
 
-**Perfiles compartidos con nombre** — opcional. Ya no hace falta para aislar sesiones. Sirve cuando varios agentes necesitan perfiles distintos y fijos (p. ej. usuario normal vs admin).
-1. Por perfil: `browser-handler start <navegador> --profile <nombre>` (instancia `chrome.<nombre>`; recibe un puerto de 9225–9231 la primera vez y lo conserva).
-2. `browser-handler mcp on <proyecto> --instance chrome.<nombre>` → servidor `browser-handler-chrome-<nombre>`, tools `mcp__browser-handler-chrome-<nombre>__*`.
-3. Un agente por perfil en `.claude/agents/<nombre>.md` con `tools:` limitado a las tools de SU servidor (listarlas una a una), así el aislamiento lo impone Claude Code.
-4. Recargar la sesión (los servidores nuevos se cargan al iniciar). Coste: cada servidor suma sus definiciones de tools al contexto.
-- Puertos: `browser-handler ports`. Los perfiles con nombre restan puertos a las sesiones (7 en total, compartidos).
+**Shared named profiles** — optional. No longer needed to isolate sessions. Useful when several agents need different, fixed profiles (e.g. normal user vs admin).
+1. Per profile: `browser-handler start <browser> --profile <name>` (instance `chrome.<name>`; gets a port in 9225–9231 the first time and keeps it).
+2. `browser-handler mcp on <project> --instance chrome.<name>` → server `browser-handler-chrome-<name>`, tools `mcp__browser-handler-chrome-<name>__*`.
+3. One agent per profile in `.claude/agents/<name>.md` with `tools:` limited to the tools of ITS server (list them one by one), so that Claude Code enforces the isolation.
+4. Reload the session (new servers are loaded at startup). Cost: each server adds its tool definitions to the context.
+- Ports: `browser-handler ports`. Named profiles take ports away from sessions (7 in total, shared).
 
-## 3. Trabajar con el proxy
+## 3. Working with the proxy
 
-- Lectura (`list_pages`, `take_snapshot`, red, consola…) suele pasar sin diálogo. Preferir `take_snapshot` a capturas.
-- **Timeouts:** las acciones que pueden pedir aprobación (navegar, clic, teclas, JS, capturas) se llaman con timeout ≥ 130000 ms cuando la tool lo admite (p. ej. `timeout: 130000` en `navigate_page` o `wait_for`). El diálogo espera hasta 120 s; con un timeout menor la tool falla antes de que el humano responda.
-- Antes de una acción que abrirá diálogo, decir en una línea qué se va a hacer, para que el humano sepa qué aprueba.
-- **Login:** el perfil de la sesión es efímero y empieza sin sesiones iniciadas. Para un sitio con login, pedir al humano que inicie sesión en la ventana de la instancia y esperar a que lo confirme. Nunca pedir, escribir ni rellenar credenciales.
-- Errores del proxy (vienen como error de la tool, `browser-handler: <motivo>`):
-  - `denegado por el humano` → no reintentar; preguntar o cambiar de enfoque.
-  - `humano al control (pausa)` → detenerse y esperar a que el usuario reanude. No ejecutar `resume`.
-  - `sin respuesta del humano (timeout)` → avisar al usuario antes de reintentar.
-- Historial de decisiones: `browser-handler actions [n]`.
+- Reads (`list_pages`, `take_snapshot`, network, console…) usually pass without a dialog. Prefer `take_snapshot` to screenshots.
+- **Timeouts:** actions that may require approval (navigating, clicking, keys, JS, screenshots) are called with timeout ≥ 130000 ms when the tool supports it (e.g. `timeout: 130000` in `navigate_page` or `wait_for`). The dialog waits up to 120 s; with a shorter timeout the tool fails before the human answers.
+- Before an action that will open a dialog, say in one line what you are going to do, so the human knows what they are approving.
+- **Login:** the session profile is ephemeral and starts with no signed-in sessions. For a site with login, ask the human to sign in in the instance's window and wait for them to confirm. Never ask for, type or fill in credentials.
+- Proxy errors (they come as a tool error, `browser-handler: <reason>`):
+  - `denegado por el humano` → do not retry; ask or change approach.
+  - `humano al control (pausa)` → stop and wait for the user to resume. Do not run `resume`.
+  - `sin respuesta del humano (timeout)` → tell the user before retrying.
+- Decision history: `browser-handler actions [n]`.
 
-## 4. Si algo falla
+## 4. If something fails
 
-Ante cualquier error o timeout de una tool que no sea uno de los tres de arriba, ejecutar `browser-handler doctor` **antes de reintentar**. No reintentar a ciegas.
+On any tool error or timeout that is not one of the three above, run `browser-handler doctor` **before retrying**. Do not retry blindly.
 
-- Sin `--instance` revisa la instancia de esta sesión (si está en marcha; si no, la por defecto). Con `--instance N`, esa.
-- Imprime una línea por comprobación: navegador instalado, `npx`, proxy vivo, `/json/version` en ≤ 2 s, pausa, aprobaciones pendientes (con el método), solicitudes sin decisión en el log, MCP registrado en el cwd e icono.
-  - `OK` → bien.
-  - `FALLA … → <acción>` → seguir esa acción. Si la acción es del humano (responder el diálogo, quitar la pausa, reabrir la sesión), avisarle y esperar.
-  - `AVISO` → informativo; no bloquea.
-- Sale con 1 si hay alguna `FALLA`, con 0 si no.
-- Si todo da `OK` y la tool siguió fallando, contar al usuario el error y la salida de `doctor`.
-- Logs: `browser-handler log`; si la instancia no arrancó, `~/.local/state/browser-handler/<instancia>.mcp-serve.log` (ahí también queda anotado si no se identificó al agente y se usó la instancia por defecto).
+- Without `--instance` it checks this session's instance (if running; otherwise, the default one). With `--instance N`, that one.
+- It prints one line per check: browser installed, `npx`, proxy alive, `/json/version` in ≤ 2 s, pause, pending approvals (with the method), requests without a decision in the log, MCP registered in the cwd and icon.
+  - `OK` → fine.
+  - `FALLA … → <action>` → follow that action. If the action is the human's (answer the dialog, lift the pause, reopen the session), tell them and wait.
+  - `AVISO` → informational; does not block.
+- Exits with 1 if there is any `FALLA`, with 0 otherwise.
+- If everything is `OK` and the tool kept failing, tell the user the error and the `doctor` output.
+- Logs: `browser-handler log`; if the instance did not start, `~/.local/state/browser-handler/<instance>.mcp-serve.log` (it also notes there if the agent was not identified and the default instance was used).
 
-## 5. Límites (no negociables)
+## 5. Limits (non-negotiable)
 
-- Nunca saltarse el proxy: no editar `~/.local/state/browser-handler/*` (paused, whitelist, ports, instances), no matar el proxy ni el navegador con `kill`, no lanzar navegadores con `--remote-debugging-port`, no hablar CDP directo, no usar osascript sobre el diálogo.
-- `resume`, `whitelist`, `clean`, `ports` y `mcp` solo a pedido del usuario (son `ask`).
-- `doctor` es de solo lectura: no arranca, para ni borra nada. Se puede usar siempre que haga falta. No está en los permisos `allow` de `install.sh`, así que Claude Code puede pedir al usuario que lo apruebe.
-- Para actuar en las cuentas reales del usuario se usa Claude in Chrome, no esto (ver `BACKENDS.md` del repo).
+- Never bypass the proxy: do not edit `~/.local/state/browser-handler/*` (paused, whitelist, ports, instances), do not kill the proxy or the browser with `kill`, do not launch browsers with `--remote-debugging-port`, do not speak CDP directly, do not use osascript on the dialog.
+- `resume`, `whitelist`, `clean`, `ports` and `mcp` only at the user's request (they are `ask`).
+- `doctor` is read-only: it does not start, stop or delete anything. It can be used whenever needed. It is not in the `allow` permissions of `install.sh`, so Claude Code may ask the user to approve it.
+- To act on the user's real accounts use Claude in Chrome, not this (see the repo's `BACKENDS.md`).

@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import os
 import signal
 import socket
@@ -343,75 +344,76 @@ def test_sessions_cli(cli):
     sess_dir = cli.state / "sessions"
     sess_dir.mkdir(parents=True, exist_ok=True)
     my_pid = os.getpid()
-
-    # Sesión Claude y sesión Antigravity
     (sess_dir / "claude-test-id").write_text(f"{my_pid} claude {cli.project}\n")
-    (sess_dir / "agy-test-id").write_text(f"{my_pid} agy {cli.home}\n")
-    # Sesión muerta
     (sess_dir / "dead-test-id").write_text(f"9999999 claude {cli.project}\n")
+    # Nombre y color de la sesión: ~/.claude/sessions/<pid>.json y el último agent-color de su transcript
+    cs = cli.home / ".claude" / "sessions"
+    cs.mkdir(parents=True)
+    (cs / f"{my_pid}.json").write_text(json.dumps({"pid": my_pid, "sessionId": "sid-1", "cwd": str(cli.project),
+                                                   "name": "mi-sesion"}))
+    proj = cli.home / ".claude" / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(cli.project))
+    proj.mkdir(parents=True)
+    (proj / "sid-1.jsonl").write_text('{"type":"agent-color","agentColor":"blue"}\n{"type":"user"}\n'
+                                      '{"type":"agent-color","agentColor":"green"}\n')
 
-    # status texto
-    txt = cli.run("status").stdout
-    assert "sesiones de agentes: 2 (1 claude · 1 agy)" in txt
-
-    # status JSON
-    r = cli.run("status", "--json")
-    data = json.loads(r.stdout)
+    assert "sesiones de Claude Code: 1" in cli.run("status").stdout
+    data = json.loads(cli.run("status", "--json").stdout)
     sessions = {s["id"]: s for s in data["sessions"]}
-    assert "claude-test-id" in sessions
-    assert "agy-test-id" in sessions
-    assert "dead-test-id" not in sessions
-    assert sessions["claude-test-id"]["agent"] == "claude"
-    assert sessions["claude-test-id"]["pid"] == my_pid
-    assert sessions["claude-test-id"]["cwd"] == str(cli.project)
-    assert sessions["agy-test-id"]["agent"] == "agy"
-    assert sessions["agy-test-id"]["pid"] == my_pid
-    assert sessions["agy-test-id"]["cwd"] == str(cli.home)
-
-    # Subcomando sessions
-    out_sess = cli.run("sessions").stdout
-    assert f"claude-t · [claude] · pid {my_pid} · {cli.project}" in out_sess
-    assert f"agy-test · [agy] · pid {my_pid} · {cli.home}" in out_sess
+    assert set(sessions) == {"claude-test-id"}
+    s = sessions["claude-test-id"]
+    assert (s["pid"], s["cwd"], s["name"], s["color"]) == (my_pid, str(cli.project), "mi-sesion", "green")
+    assert f"claude-t · pid {my_pid} · {cli.project}" in cli.run("sessions").stdout
 
 
-def test_sessions_filtra_hub_y_deduplica(cli, tmp_path):
-    sess_dir = cli.state / "sessions"
-    sess_dir.mkdir(parents=True, exist_ok=True)
-    bindir = tmp_path / "bin"
+def test_nombre_y_color_de_sesion_sin_fichero_de_sesion(cli):
+    """Sin <pid>.json de la sesión, nombre y color salen vacíos sin abortar (set -e cortaba el JSON de
+    status a medias y el icono mostraba «?»)."""
+    funcs = 'source <(sed -n "/^jstr()/p; /^session_name_of()/,/^}/p; /^session_color_of()/,/^}/p" "$1")'
+    r = subprocess.run(["bash", "-c", f'set -euo pipefail; {funcs}; CLAUDE_SESSIONS="$2"; '
+                        'echo "[$(session_name_of 4242)][$(session_color_of 4242)]"', "_", str(CLI),
+                        str(cli.home / "no-existe")], capture_output=True, text=True)
+    assert (r.returncode, r.stdout.strip()) == (0, "[][]"), r.stderr
 
-    # Symlink a /usr/bin/yes como `agy` (conserva firma Mach-O, no hace exec y acepta `--hub`)
-    agy_bin = bindir / "agy"
-    agy_bin.symlink_to("/usr/bin/yes")
 
-    hub_proc = subprocess.Popen(
-        [str(agy_bin), "--hub", "--hub-port=54142"], cwd=str(cli.project), stdout=subprocess.PIPE
-    )
-    cli_proc = subprocess.Popen([str(agy_bin)], cwd=str(cli.project), stdout=subprocess.PIPE)
+def test_sessions_ignora_daemon_y_procesos_de_reserva(cli, tmp_path):
+    """El daemon de Claude Code y sus procesos auxiliares no son sesiones; un proceso de reserva solo
+    cuenta cuando Claude Code le asignó una sesión (su <pid>.json)."""
+    claude = tmp_path / "bin" / "claude"
+    claude.unlink()
+    claude.symlink_to("/bin/bash")   # comm «claude» y argv intacto (yes lo reescribe)
+    procs = {k: subprocess.Popen([str(claude), "-c", "sleep 30; :", *a], cwd=str(cli.project))
+             for k, a in {"daemon": ["daemon", "run"], "pty": ["bg-pty-host", "--bg-pty-host", "x.sock"],
+                          "spare": ["bg-spare", "--bg-spare", "a.sock"], "job": ["bg-spare", "--bg-spare", "b.sock"],
+                          "cli": []}.items()}
     try:
-        # Aunque exista un fichero previo de agy --hub y un agy-<pid> duplicado del mismo proceso CLI:
-        (sess_dir / f"agy-{hub_proc.pid}").write_text(f"{hub_proc.pid} agy {cli.project}\n")
-        (sess_dir / f"agy-{cli_proc.pid}").write_text(f"{cli_proc.pid} agy {cli.project}\n")
-        (sess_dir / "conv-activa-1234").write_text(f"{cli_proc.pid} agy {cli.project}\n")
-
+        cs = cli.home / ".claude" / "sessions"
+        cs.mkdir(parents=True)
+        (cs / f"{procs['job'].pid}.json").write_text(json.dumps({"pid": procs["job"].pid, "name": "job"}))
         env = dict(cli.env)
         env.pop("BROWSER_HANDLER_NO_PROC_SCAN", None)
-        env.pop("BROWSER_HANDLER_TEST_AGENT", None)
         r = subprocess.run([str(CLI), "status", "--json"], env=env, capture_output=True, text=True, timeout=30)
-        data = json.loads(r.stdout)
-        by_pid = {s["pid"]: s for s in data["sessions"]}
-
-        # El proceso --hub fue purgado y no se vuelve a registrar
-        assert hub_proc.pid not in by_pid
-        assert not (sess_dir / f"agy-{hub_proc.pid}").exists()
-
-        # El proceso CLI activo conserva únicamente su sesión con ID de conversación (sin duplicado agy-<pid>)
-        assert cli_proc.pid in by_pid
-        assert by_pid[cli_proc.pid]["id"] == "conv-activa-1234"
-        assert not (sess_dir / f"agy-{cli_proc.pid}").exists()
+        pids = {s["pid"] for s in json.loads(r.stdout)["sessions"]}
+        assert {procs["job"].pid, procs["cli"].pid} <= pids
+        assert not pids & {procs["daemon"].pid, procs["pty"].pid, procs["spare"].pid}
     finally:
-        for p in (hub_proc, cli_proc):
+        for p in procs.values():
             p.terminate()
             p.wait(timeout=5)
+
+
+def test_logs_viejos_de_instancias_paradas_se_borran(cli):
+    import time as _t
+    cli.state.mkdir(exist_ok=True)
+    viejo = _t.time() - 4 * 86400
+    for n in ("chrome.s1.proxy.log", "chrome.s1.browser.log", "brave.mcp-serve.log", "menubar.log"):
+        f = cli.state / n
+        f.write_text("x")
+        os.utime(f, (viejo, viejo))
+    (cli.state / "chrome.s2.proxy.log").write_text("reciente")
+    env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
+    subprocess.run([str(CLI), "session-start"], env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
+                   capture_output=True, text=True, timeout=30)
+    assert sorted(f.name for f in cli.state.glob("*.log")) == ["chrome.s2.proxy.log", "menubar.log"]
 
 
 def session_instance(cli, p):

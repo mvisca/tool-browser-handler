@@ -80,17 +80,22 @@ def title_for(s):
     return "ladybug", "", True
 
 
-def item(title, action=None, arg=None, enabled=None, sub=None):
+def item(title, action=None, arg=None, enabled=None, sub=None, color=None):
     return {"title": title, "action": action, "arg": arg,
-            "enabled": bool(action or sub) if enabled is None else enabled, "sub": sub}
+            "enabled": bool(action or sub) if enabled is None else enabled, "sub": sub, "color": color}
 
 
 SEP = "-"
 
 
+def dot(color):
+    """Prefijo con el color de la sesión de Claude Code (/color); el punto se pinta en AppKit."""
+    return "● " if color else ""
+
+
 def instance_title(i):
-    owner = f" · {i['session']}" if i.get("session") else ""
-    t = f"{i['name']}{owner} · :{i['port']} · {plural(i['tabs'], 'pestaña')}"
+    who = f"{dot(i.get('color'))}{i['session']} · {i.get('browser') or i['name']}" if i.get("session") else i["name"]
+    t = f"{who} · :{i['port']} · {plural(i['tabs'], 'pestaña')}"
     n = len(i.get("pending") or [])
     return t + (f" · {plural(n, 'pendiente')}" if n else "")
 
@@ -103,7 +108,8 @@ def menu_model(s, busy=False):
     insts = s.get("instances", [])
     if insts:
         for i in insts:
-            m.append(item(instance_title(i), sub=None if busy else [item("Detener", "stop:", i["name"])]))
+            m.append(item(instance_title(i), sub=None if busy else [item("Detener", "stop:", i["name"])],
+                          color=i.get("color")))
             for p in i.get("pending") or []:
                 m.append(item(f"   esperando aprobación: {p['method']}"))
     else:
@@ -119,31 +125,21 @@ def menu_model(s, busy=False):
     m.append(SEP)
     sessions = s.get("sessions", [])
     if sessions:
-        counts = {}
+        m.append(item(f"Sesiones de Claude Code: {len(sessions)}"))
         for x in sessions:
-            agent = x.get("agent") or "claude"
-            counts[agent] = counts.get(agent, 0) + 1
-        parts = []
-        for k in ("claude", "agy"):
-            if k in counts:
-                parts.append(f"{counts[k]} {k}")
-        for k, v in counts.items():
-            if k not in ("claude", "agy"):
-                parts.append(f"{v} {k}")
-        detail = f" ({' · '.join(parts)})" if parts else ""
-        m.append(item(f"Sesiones de agentes: {len(sessions)}{detail}"))
-        for x in sessions:
-            agent = x.get("agent") or "claude"
             name = f"{x['name']} · " if x.get("name") else ""
-            m.append(item(f"   [{agent}] {name}{Path(x['cwd']).name or x['cwd']} · pid {x['pid']}"))
+            m.append(item(f"   {dot(x.get('color'))}{name}{Path(x['cwd']).name or x['cwd']} · pid {x['pid']}",
+                          color=x.get("color")))
     else:
-        m.append(item("Sin sesiones de agentes"))
+        m.append(item("Sin sesiones de Claude Code"))
     profiles = s.get("profiles", [])
     if profiles:
         total = sum(p["kb"] for p in profiles) // 1024
         m.append(item(f"Perfiles guardados: {len(profiles)} · {total} MB"))
+        names = {str(x["pid"]): x.get("name") for x in sessions}
         for p in profiles:
-            m.append(item(f"   {p['name']} · {p['kb'] // 1024} MB"))
+            owner = names.get(p["name"].rpartition(".s")[2]) if ".s" in p["name"] else None
+            m.append(item(f"   {p['name']}{f' ({owner})' if owner else ''} · {p['kb'] // 1024} MB"))
     else:
         m.append(item("Sin perfiles guardados"))
     m.append(SEP)
@@ -191,7 +187,6 @@ if objc is not None:
         bold = NSFont.boldSystemFontOfSize_(reg.pointSize() if reg else 13.0)
         label = NSColor.labelColor()
         secondary = NSColor.secondaryLabelColor()
-        cyan = NSColor.systemCyanColor()
         orange = NSColor.systemOrangeColor()
         red = NSColor.systemRedColor()
 
@@ -202,28 +197,31 @@ if objc is not None:
             return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, red))
         if title.startswith("PAUSA:") or "esperando aprobación:" in title:
             return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, orange))
-        if title.startswith("   ["):
-            s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(reg, label))
-            end_tag = title.find("]") + 1
-            tag_color = cyan if "[agy]" in title else orange
-            s.addAttributes_range_(attr(bold, tag_color), (3, end_tag - 3))
-            sep = title.rfind(" · ")
-            if sep != -1:
-                s.addAttributes_range_(attr(reg, secondary), (sep, len(title) - sep))
-            return s
         if title.startswith("   "):
             s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(reg, label))
             sep = title.find(" · ")
             if sep != -1:
                 s.addAttributes_range_(attr(reg, secondary), (sep, len(title) - sep))
             return s
-        if title.startswith(("Sesiones de agentes:", "Perfiles guardados:", "Otros con puerto")):
+        if title.startswith(("Sesiones de Claude Code:", "Perfiles guardados:", "Otros con puerto")):
             s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, label))
             paren = title.find(" (")
             if paren != -1:
                 s.addAttributes_range_(attr(reg, secondary), (paren, len(title) - paren))
             return s
         return NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(reg, secondary))
+
+    SESSION_COLORS = {"red": "systemRedColor", "blue": "systemBlueColor", "green": "systemGreenColor",
+                      "yellow": "systemYellowColor", "purple": "systemPurpleColor", "orange": "systemOrangeColor",
+                      "pink": "systemPinkColor", "cyan": "systemCyanColor"}
+
+    def with_dot(title, styled, color):
+        """Pinta el ● inicial (tras la sangría) con el color de la sesión."""
+        s = NSMutableAttributedString.alloc().initWithAttributedString_(styled)
+        i, name = title.find("●"), SESSION_COLORS.get(color)
+        if i != -1 and name:
+            s.addAttribute_value_range_(NSForegroundColorAttributeName, getattr(NSColor, name)(), (i, 1))
+        return s
 
     class Bar(NSObject):
         def init(self):
@@ -305,6 +303,10 @@ if objc is not None:
                 it.setEnabled_(x["enabled"])
                 if not x["action"] and not x["sub"]:
                     it.setAttributedTitle_(styled_info_title(x["title"]))
+                if x["color"]:
+                    it.setAttributedTitle_(with_dot(x["title"], it.attributedTitle() or
+                                                    NSMutableAttributedString.alloc().initWithString_(x["title"]),
+                                                    x["color"]))
                 menu.addItem_(it)
 
         @objc.python_method

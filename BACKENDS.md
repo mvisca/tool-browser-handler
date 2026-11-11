@@ -1,46 +1,46 @@
-# Backends de navegador: CDP y Claude in Chrome
+# Browser backends: CDP and Claude in Chrome
 
 | | browser-handler (CDP + chrome-devtools-mcp) | Claude in Chrome |
 |---|---|---|
-| Navegador | Chrome, Brave o Chromium con perfil de desarrollo | Tu Chrome con tu perfil |
-| Lectura de página | `take_snapshot` (árbol de accesibilidad con `uid`) | `read_page`, `find`, `get_page_text` |
-| Depuración | Red con cuerpos, consola con stack traces y sourcemaps, trazas de rendimiento, emulación | Consola y red |
-| Sesiones | Logins propios del perfil de desarrollo | Tus sesiones ya iniciadas |
-| Colaboración | Ventana visible; DevTools abiertas en paralelo | Ventana visible; GIFs de flujos |
+| Browser | Chrome, Brave or Chromium with a development profile | Your Chrome with your profile |
+| Page reading | `take_snapshot` (accessibility tree with `uid`) | `read_page`, `find`, `get_page_text` |
+| Debugging | Network with bodies, console with stack traces and sourcemaps, performance traces, emulation | Console and network |
+| Sessions | The development profile's own logins | Your already signed-in sessions |
+| Collaboration | Visible window; DevTools open in parallel | Visible window; GIFs of flows |
 
-## Cuándo usar cada uno
+## When to use each
 
-**browser-handler** — "¿por qué va lento o falla?"
-- Trazas de rendimiento (LCP, CLS, long tasks).
-- Throttling de CPU y red, geolocalización, modo oscuro, emulación de dispositivo.
-- Cuerpos de request y response.
-- Consola con stack traces y sourcemaps.
-- Auditoría de terceros (dominios, scripts, peso).
-- Mediciones reproducibles con perfil limpio.
+**browser-handler** — "why is it slow or failing?"
+- Performance traces (LCP, CLS, long tasks).
+- CPU and network throttling, geolocation, dark mode, device emulation.
+- Request and response bodies.
+- Console with stack traces and sourcemaps.
+- Third-party audit (domains, scripts, weight).
+- Reproducible measurements with a clean profile.
 
-**Claude in Chrome** — "hacé esto en mi cuenta" / "mostrame el flujo"
-- Sitios donde ya hay sesión (correo, paneles, intranets).
-- Investigación en varias pestañas.
-- Grabación de GIFs.
-- Pruebas con datos y usuario reales.
+**Claude in Chrome** — "do this in my account" / "show me the flow"
+- Sites where there is already a session (email, dashboards, intranets).
+- Research across several tabs.
+- GIF recording.
+- Tests with real data and user.
 
-**Cualquiera de los dos:** navegar, clicar, rellenar, leer texto y
-screenshots en `localhost`.
+**Either one:** navigating, clicking, filling, reading text and
+screenshots on `localhost`.
 
-## Buenas prácticas
+## Good practices
 
-- Snapshot (texto) antes que screenshot (imagen): mucho menos contexto.
-- Flujo CDP: `take_snapshot` → `uid` → `click` / `fill`; nuevo snapshot tras
-  cada navegación.
-- Cerrar diálogos del navegador (`alert`, `confirm`) antes de seguir: usar
-  `console.log` y la lectura de consola para depurar.
-- Desafíos anti-bot y CAPTCHAs: los resuelve el humano en la ventana visible;
-  el modelo continúa con la sesión ya validada.
+- Snapshot (text) before screenshot (image): much less context.
+- CDP flow: `take_snapshot` → `uid` → `click` / `fill`; new snapshot after
+  each navigation.
+- Close browser dialogs (`alert`, `confirm`) before continuing: use
+  `console.log` and console reading for debugging.
+- Anti-bot challenges and CAPTCHAs: the human solves them in the visible
+  window; the model continues with the already validated session.
 
-## Identidades de prueba
+## Test identities
 
-| Necesidad | Herramienta |
+| Need | Tool |
 |---|---|
-| Varias identidades descartables a la vez (admin y user) | Contextos aislados de una instancia (`new_page` con `isolatedContext`) |
-| Logins reutilizables entre corridas | `storageState` de Playwright |
-| Logins persistentes, extensiones o ajustes propios por identidad | Perfiles separados (varias instancias, SPEC-001) |
+| Several disposable identities at once (admin and user) | Isolated contexts of one instance (`new_page` with `isolatedContext`) |
+| Logins reusable across runs | Playwright `storageState` |
+| Persistent logins, extensions or custom settings per identity | Separate profiles (several instances, SPEC-001) |

@@ -75,6 +75,8 @@ PY="$REPO/.venv/bin/python"
 MENUBAR_LABEL="io.github.mvisca.browser-handler-menubar"   # el de install.sh
 READ_ONLY=""                     # doctor: instances() no borra ficheros huérfanos
 CLAUDE_JSON="${BROWSER_HANDLER_CLAUDE_JSON:-$HOME/.claude.json}"
+CLAUDE_SESSIONS="${BROWSER_HANDLER_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"   # <pid>.json de cada sesión viva
+LOG_DAYS=3                       # los logs de instancias paradas se borran tras estos días
 
 say() { echo "browser-handler: $*"; }
 die() { echo "browser-handler: $*" >&2; exit 1; }
@@ -171,11 +173,21 @@ json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')";
 inst_browser() { echo "${1%%.*}"; }
 inst_profile() { case "$1" in *.*) echo "${1#*.}" ;; *) echo default ;; esac; }
 
-# Pestañas y aprobaciones pendientes de una instancia (vía su proxy).
 # Nombre de la sesión de Claude Code (/rename) del agente con ese pid; vacío si no hay
 session_name_of() {
-  sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' "${BROWSER_HANDLER_CLAUDE_SESSIONS:-$HOME/.claude/sessions}/$1.json" 2>/dev/null | head -1
+  sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' "$CLAUDE_SESSIONS/$1.json" 2>/dev/null | head -1 || true
 }
+# Color de la sesión (/color): el último agent-color de su transcript (solo la cola: puede pesar cientos de MB)
+session_color_of() {
+  local f="$CLAUDE_SESSIONS/$1.json" sid cwd t
+  [ -f "$f" ] || return 0
+  sid=$(jstr "$f" sessionId || true); cwd=$(jstr "$f" cwd || true)
+  [ -n "$sid" ] && [ -n "$cwd" ] || return 0
+  t="$(dirname "$CLAUDE_SESSIONS")/projects/$(printf '%s' "$cwd" | sed 's/[^A-Za-z0-9]/-/g')/$sid.jsonl"
+  [ -f "$t" ] || return 0
+  tail -c 4000000 "$t" | grep -o '"agentColor":"[a-z]*"' | tail -1 | sed 's/.*:"\(.*\)"/\1/' || true
+}
+# Pestañas y aprobaciones pendientes de una instancia (vía su proxy).
 inst_tabs() { curl -sf --max-time 1 "http://127.0.0.1:$1/json/list" | grep -o '"type": *"page"' | grep -c . || true; }
 inst_pending() {
   local p
@@ -216,11 +228,12 @@ status() {
     while read -r name port pid bpid; do
       [ -n "$name" ] || continue
       [ $first = 1 ] || printf ','; first=0
-      sname=""
-      case "$name" in *.s[0-9]*) sname=$(session_name_of "${name##*.s}") ;; esac
-      printf '{"name":%s,"browser":%s,"profile":%s,"port":%s,"pid":%s,"browser_pid":%s,"tabs":%s,"pending":%s,"session":%s}' \
+      sname="" scolor=""
+      case "$name" in *.s[0-9]*) sname=$(session_name_of "${name##*.s}"); scolor=$(session_color_of "${name##*.s}") ;; esac
+      printf '{"name":%s,"browser":%s,"profile":%s,"port":%s,"pid":%s,"browser_pid":%s,"tabs":%s,"pending":%s,"session":%s,"color":%s}' \
         "$(json_str "$name")" "$(json_str "$(inst_browser "$name")")" "$(json_str "$(inst_profile "$name")")" \
-        "$port" "$pid" "${bpid:-null}" "$(inst_tabs "$port")" "$(inst_pending "$port")" "$(json_str "$sname")"
+        "$port" "$pid" "${bpid:-null}" "$(inst_tabs "$port")" "$(inst_pending "$port")" "$(json_str "$sname")" \
+        "$(json_str "$scolor")"
     done <<< "$insts"
     # own: la instancia por defecto con el formato anterior (lo usa el icono)
     printf '],"own":'
@@ -246,8 +259,8 @@ status() {
     while read -r id pid agent cwd; do
       [ -n "$id" ] || continue
       [ $first = 1 ] || printf ','; first=0
-      printf '{"id":%s,"pid":%s,"agent":%s,"cwd":%s,"name":%s}' "$(json_str "$id")" "$pid" "$(json_str "$agent")" \
-        "$(json_str "$cwd")" "$(json_str "$(session_name_of "$pid")")"
+      printf '{"id":%s,"pid":%s,"agent":%s,"cwd":%s,"name":%s,"color":%s}' "$(json_str "$id")" "$pid" "$(json_str "$agent")" \
+        "$(json_str "$cwd")" "$(json_str "$(session_name_of "$pid")")" "$(json_str "$(session_color_of "$pid")")"
     done <<< "$(live_sessions)"
     printf '],"profiles":['
     first=1
@@ -287,20 +300,9 @@ status() {
     done <<< "$others"
     [ $own_exposed = 1 ] && echo "  ⚠ un proxy propio escucha fuera de loopback"
     echo "  puertos: $(port_entries | awk '{printf "%s%s:%s", (NR>1 ? " " : ""), $1, $2}')"
-    local total_sess c_claude c_agy sess_str="" parts=""
-    total_sess=$(live_sessions | grep -c . || true)
-    if [ "$total_sess" -eq 0 ]; then
-      sess_str="0"
-    else
-      c_claude=$(live_sessions | awk '$3 == "claude"' | grep -c . || true)
-      c_agy=$(live_sessions | awk '$3 == "agy"' | grep -c . || true)
-      [ "$c_claude" -gt 0 ] && parts="${c_claude} claude"
-      if [ "$c_agy" -gt 0 ]; then
-        parts="${parts:+$parts · }${c_agy} agy"
-      fi
-      sess_str="$total_sess${parts:+ ($parts)}"
-    fi
-    echo "  sesiones de agentes: $sess_str · perfiles: $(profiles | awk '{printf "%s%s (%d MB)", (NR>1 ? ", " : ""), $1, $2/1024} END {if (!NR) printf "ninguno"}')"
+    local sess_str
+    sess_str=$(live_sessions | grep -c . || true)
+    echo "  sesiones de Claude Code: $sess_str · perfiles: $(profiles | awk '{printf "%s%s (%d MB)", (NR>1 ? ", " : ""), $1, $2/1024} END {if (!NR) printf "ninguno"}')"
   fi
   [ $exposed = 1 ] && return 2
   [ -n "$insts" ] && return 0
@@ -416,6 +418,18 @@ gc_sessions() {
     kill -0 "$pid" 2>/dev/null && continue
     ps -p "$pid" >/dev/null 2>&1 && continue   # vivo, de otro usuario
     drop_session "$n"
+  done
+}
+
+# Borra los logs de instancias que ya no corren, si llevan más de LOG_DAYS días sin escribirse.
+prune_logs() {
+  local f n live
+  live=" $(instances | awk '{printf "%s ", $1}')"
+  for f in $(find "$STATE_DIR" -maxdepth 1 \( -name '*.browser.log' -o -name '*.proxy.log' -o -name '*.mcp-serve.log' \) \
+      -mtime +"$LOG_DAYS" 2>/dev/null); do
+    n=$(basename "$f"); n="${n%.log}"; n="${n%.*}"
+    case "$live" in *" $n "*) continue ;; esac
+    rm -f "$f"
   done
 }
 
@@ -630,25 +644,22 @@ for line in sys.stdin:
 '
 }
 
-# --- sesiones de agentes (Claude Code y Antigravity)
+# --- sesiones de Claude Code
 hook_field() { printf '%s' "$2" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" | head -1; }
-hook_first_array_str() { printf '%s' "$2" | sed -n "s/.*\"$1\" *: *\[ *\"\([^\"]*\)\".*/\1/p" | head -1; }
 
-# Clasifica un proceso (comm + args) como 'claude', 'agy' o vacío (si es helper/hub o no es agente).
+# Clasifica un proceso (comm + args): 'claude' o vacío (helper, daemon o no es agente).
 agent_type_of_cmd() {
   local comm args="${2:-}"
   comm=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')
   case "$comm" in
     claude|claude.exe)
-      case "$args" in *--chrome-native-host*|*mcp-serve*|*" mcp "*|*--version*|*--help*) return 0 ;; esac
+      case "$args" in *--chrome-native-host*|*mcp-serve*|*" mcp "*|*--version*|*--help*|*" daemon "*|*--bg-pty-host*) return 0 ;; esac
       echo "claude" ;;
-    agy)
-      case "$args" in *--hub*|*--version*|*--help*) return 0 ;; esac
-      echo "agy" ;;
   esac
 }
 
-# Determina el tipo de agente ('claude' o 'agy') de un PID en marcha.
+# 'claude' si el pid es una sesión de Claude Code en marcha. Un proceso de reserva (--bg-spare) solo lo
+# es cuando ya tiene una sesión asignada (su <pid>.json en ~/.claude/sessions).
 agent_type_of_pid() {
   local pid=$1 comm args atype
   args=$(ps -p "$pid" -ww -o args= 2>/dev/null || true)
@@ -658,14 +669,15 @@ agent_type_of_pid() {
     comm=$(ps -p "$pid" -c -o comm= 2>/dev/null || ps -p "$pid" -o comm= 2>/dev/null || true)
     [ -n "$comm" ] && atype=$(agent_type_of_cmd "$comm" "$args")
   fi
+  case "$args" in *--bg-spare*) [ -f "$CLAUDE_SESSIONS/$pid.json" ] || atype="" ;; esac
   [ -n "$atype" ] && echo "$atype"
   return 0
 }
 
-# El proceso del agente (claude o agy) del que cuelga el hook (el hook corre bajo un shell hijo suyo).
+# El proceso de Claude Code del que cuelga el hook (el hook corre bajo un shell hijo suyo).
 # Con "root" sigue subiendo y devuelve el agente más externo: un agente hijo (claude -p, background)
 # comparte la instancia de su ancestro raíz en lugar de abrir otro navegador.
-# Retorna: "<pid> <tipo>" donde tipo es 'claude' o 'agy'
+# Retorna: "<pid> claude"
 agent_pid() {
   local p=$PPID i atype found="" max=8
   [ "${1:-}" = root ] && max=24
@@ -687,7 +699,7 @@ agent_pid() {
   echo "$found"
 }
 
-# "<id> <pid> <tipo> <cwd>" por sesión viva; borra las de procesos muertos y registra procesos claude/agy activos sin fichero.
+# "<id> <pid> <tipo> <cwd>" por sesión viva; borra las de procesos muertos y registra procesos claude activos sin fichero.
 live_sessions() {
   local f base pid agent cwd atype seen=" " args ps_ok=0
   mkdir -p "$SESSIONS"
@@ -697,7 +709,7 @@ live_sessions() {
     read -r pid agent cwd <"$f" || true
     [ -n "$pid" ] || { rm -f "$f"; continue; }
     # Compatibilidad con formato antiguo "<pid> <cwd>"
-    if [ "$agent" != "claude" ] && [ "$agent" != "agy" ]; then
+    if [ "$agent" != "claude" ]; then
       cwd="$agent${cwd:+ }$cwd"
       agent=""
     fi
@@ -720,7 +732,7 @@ live_sessions() {
     base=$(basename "$f")
     if [ -z "${BROWSER_HANDLER_NO_PROC_SCAN:-}" ]; then
       case "$seen" in *" $pid "*) rm -f "$f"; continue ;; esac
-      if [ "$base" = "agy-$pid" ] || [ "$base" = "claude-$pid" ]; then
+      if [ "$base" = "claude-$pid" ]; then
         if [ "$(grep -l "^$pid " "$SESSIONS"/* 2>/dev/null | wc -l | tr -d ' ')" -gt 1 ]; then
           rm -f "$f"
           continue
@@ -734,7 +746,7 @@ live_sessions() {
     while read -r pid args; do
       [ -n "$pid" ] || continue
       case "$seen" in *" $pid "*) continue ;; esac
-      case "$args" in *claude*|*agy*) ;; *) continue ;; esac
+      case "$args" in *claude*) ;; *) continue ;; esac
       atype=$(agent_type_of_pid "$pid")
       [ -n "$atype" ] || continue
       cwd=$(lsof -a -d cwd -F n -p "$pid" 2>/dev/null | sed -n 's/^n//p' | head -1)
@@ -747,24 +759,13 @@ live_sessions() {
 }
 
 session_start() {
-  local in id is_agy=0 pid_type apid atype cwd f p
+  local in id pid_type apid atype cwd f p
   in=$(cat)
-  # Claude Code usa session_id y cwd; Antigravity usa conversationId y workspacePaths
   id=$(hook_field session_id "$in")
-  if [ -z "$id" ]; then
-    id=$(hook_field conversationId "$in")
-    [ -n "$id" ] && is_agy=1
-  fi
-  case "$id" in ""|*[!A-Za-z0-9-]*) [ $is_agy = 1 ] && echo '{}'; return 0 ;; esac
-
-  if ! pid_type=$(agent_pid); then
-    [ $is_agy = 1 ] && echo '{}'
-    return 0
-  fi
+  case "$id" in ""|*[!A-Za-z0-9-]*) return 0 ;; esac
+  pid_type=$(agent_pid) || return 0
   read -r apid atype <<< "$pid_type"
-
   cwd=$(hook_field cwd "$in")
-  [ -n "$cwd" ] || cwd=$(hook_first_array_str workspacePaths "$in")
   [ -n "$cwd" ] || cwd="$PWD"
 
   mkdir -p "$SESSIONS"
@@ -774,18 +775,13 @@ session_start() {
     [ "${p:-}" = "$apid" ] && rm -f "$f"
   done
   echo "$apid $atype $cwd" >"$SESSIONS/$id"
-  [ $is_agy = 1 ] && echo '{}'
+  prune_logs
   return 0
 }
 
 session_end() {
   local in id apid=""
   in=$(cat)
-  # Ignorar hook Stop de Antigravity (se dispara en cada fin de turno, no al cerrar el proceso)
-  if [ -n "$(hook_field conversationId "$in")" ]; then
-    echo '{}'
-    return 0
-  fi
   id=$(hook_field session_id "$in")
   case "$id" in
     ""|*[!A-Za-z0-9-]*) ;;
@@ -806,7 +802,7 @@ session_end() {
 }
 
 # Tras cerrarse una sesión: espera a que su proceso salga, cierra su instancia de sesión (y las de otros
-# agentes muertos) y, si no queda ninguna sesión ni ningún proceso `claude` o `agy` activo, cierra todas
+# agentes muertos) y, si no queda ninguna sesión ni ningún proceso `claude` activo, cierra todas
 # las instancias y borra todos los perfiles.
 reap() {
   local ending="${1:-}" i
@@ -815,6 +811,7 @@ reap() {
     for i in $(seq 1 120); do kill -0 "$ending" 2>/dev/null || break; sleep 0.5; done
   fi
   gc_sessions
+  prune_logs
   sleep "$REAP_GRACE"
   [ -z "$(live_sessions)" ] || return 0
   echo "$(date '+%F %T') última sesión cerrada: stop --all + clean"
@@ -1091,7 +1088,7 @@ case "${1:-status}" in
   log)    show_log "${2:-40}" ;;
   clean)  clean "${2:-}" ;;
   ports)  shift; ports_cmd "$@" ;;
-  sessions) live_sessions | awk '{id=$1; pid=$2; agent=$3; $1=$2=$3=""; sub(/^[[:space:]]+/, ""); print "  " substr(id,1,8) " · [" agent "] · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
+  sessions) live_sessions | awk '{id=$1; pid=$2; agent=$3; $1=$2=$3=""; sub(/^[[:space:]]+/, ""); print "  " substr(id,1,8) " · pid " pid " · " $0} END {if (!NR) print "  ninguna"}' ;;
   mcp)    shift; mcp "$@" ;;
   mcp-serve) shift; mcp_serve "$@" ;;
   doctor) shift; doctor "$@" ;;

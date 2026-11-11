@@ -4,42 +4,42 @@ config:
     curve: basis
 ---
 flowchart LR
-    M["🧠 <b>Modelo</b><br/>(Claude)"]
+    M["🧠 <b>Model</b><br/>(Claude)"]
 
     subgraph CC["Claude Code (harness)"]
-        P{{"🛂 <b>Permisos</b><br/>allow / ask / deny<br/>hooks PreToolUse"}}
-        MCP["browser-handler mcp-serve<br/>exec → chrome-devtools-mcp<br/>(npx, hijo stdio, uno por instancia)"]
+        P{{"🛂 <b>Permissions</b><br/>allow / ask / deny<br/>PreToolUse hooks"}}
+        MCP["browser-handler mcp-serve<br/>exec → chrome-devtools-mcp<br/>(npx, stdio child, one per instance)"]
         BASH["Bash tool"]
     end
 
     subgraph BH["browser-handler (SPEC-001)"]
-        PX["🚦 <b>Proxy</b> (uno por instancia)<br/>127.0.0.1:9222–9231<br/>token · Host/Origin → 403"]
-        G{{"<b>Gate</b><br/>1 pausa → error<br/>2 whitelist → pasa<br/>3 diálogo N/Y/A"}}
+        PX["🚦 <b>Proxy</b> (one per instance)<br/>127.0.0.1:9222–9231<br/>token · Host/Origin → 403"]
+        G{{"<b>Gate</b><br/>1 pause → error<br/>2 whitelist → passes<br/>3 dialog N/Y/A"}}
         LOG[("actions.jsonl")]
-        ST[("estado<br/>paused · whitelist · ports<br/>instances/*.json")]
+        ST[("state<br/>paused · whitelist · ports<br/>instances/*.json")]
         CLI["CLI browser-handler<br/>start · stop · pause · mcp · ports"]
     end
 
-    H(["👤 <b>Humano</b><br/>diálogo del SO<br/>timeout 120 s → N"])
-    CH["🌐 <b>Chrome</b><br/>sin puerto TCP<br/>perfil propio · mock keychain"]
+    H(["👤 <b>Human</b><br/>OS dialog<br/>timeout 120 s → N"])
+    CH["🌐 <b>Chrome</b><br/>no TCP port<br/>own profile · mock keychain"]
 
     M -- "tool call" --> P
     P -- "mcp__browser-handler*__*" --> MCP
     P -- "Bash(...)" --> BASH
-    MCP -- "CDP por WebSocket" --> PX
+    MCP -- "CDP over WebSocket" --> PX
     PX --> G
-    G -. "fuera de whitelist" .-> H
+    G -. "outside whitelist" .-> H
     H -. "N / Y / A" .-> G
-    G -- "decisión" --> LOG
-    G -- "pasa" --> PIPE[["pipe fd 3/4<br/>(solo el proxy tiene el otro extremo)"]]
+    G -- "decision" --> LOG
+    G -- "passes" --> PIPE[["pipe fd 3/4<br/>(only the proxy holds the other end)"]]
     PIPE --> CH
     BASH -- "allow / ask" --> CLI
     CLI --> ST
-    G -. "lee" .-> ST
-    MCP -. "start en segundo plano<br/>si no corre" .-> CLI
+    G -. "reads" .-> ST
+    MCP -. "start in background<br/>if not running" .-> CLI
 
-    %% Hueco: SPEC-002
-    BASH -. "⚠ bypass SPEC-002:<br/>editar estado · kill · Chrome propio" .-> ST
+    %% Gap: SPEC-002
+    BASH -. "⚠ bypass SPEC-002:<br/>edit state · kill · own Chrome" .-> ST
 
     classDef enf fill:#fde68a,stroke:#b45309,color:#000
     classDef risk stroke:#dc2626,stroke-dasharray:4 3

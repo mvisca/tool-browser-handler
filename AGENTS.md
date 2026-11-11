@@ -1,27 +1,27 @@
 # AGENTS.md
 
-## Setup del worktree (feinai)
+## Worktree setup (feinai)
 
-Las tasks corren en `.worktrees/<TASK>` (gitignored). El `.venv` no se versiona; desde el worktree:
+Tasks run in `.worktrees/<TASK>` (gitignored). The `.venv` is not versioned; from the worktree:
 
 ```bash
 ln -s ../../.venv .venv
 ```
 
-Si falta una dependencia de `requirements.txt`:
+If a dependency from `requirements.txt` is missing:
 `uv pip install --python .venv/bin/python -r requirements.txt`.
 
-## Convenciones
+## Conventions
 
-- Bash 3.2 (macOS), `set -euo pipefail`; Python del `.venv` (uv). Comentarios en castellano, densidad baja.
-- La DB de feinai (`.feinai/`) es estado local: no se commitea.
-- Los tests no tocan `~/.local/{share,state}/browser-handler`, `~/.claude` ni `~/.claude.json`: usar
+- Bash 3.2 (macOS), `set -euo pipefail`; Python from the `.venv` (uv). Comments in Spanish, low density.
+- The feinai DB (`.feinai/`) is local state: it is not committed.
+- Tests do not touch `~/.local/{share,state}/browser-handler`, `~/.claude` or `~/.claude.json`: use
   `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`, `BROWSER_HANDLER_CLAUDE_SETTINGS`,
-  `BROWSER_HANDLER_CLAUDE_JSON` (el `~/.claude.json` que lee `doctor`) y `BROWSER_HANDLER_CLAUDE_SESSIONS`
-  (el `~/.claude/sessions` del que `status` y el proxy sacan el nombre de la sesión). `BROWSER_HANDLER_TEST_AGENT="<pid> [<pid>…]"`
-  hace que solo esos pids cuenten como agentes (varios = agente hijo bajo uno raíz) (instancias de sesión con un agente falso).
+  `BROWSER_HANDLER_CLAUDE_JSON` (the `~/.claude.json` read by `doctor`) and `BROWSER_HANDLER_CLAUDE_SESSIONS`
+  (the `~/.claude/sessions` from which `status` and the proxy get the session name). `BROWSER_HANDLER_TEST_AGENT="<pid> [<pid>…]"`
+  makes only those pids count as agents (several = child agent under a root one) (session instances with a fake agent).
 
-## Quality gates por defecto
+## Default quality gates
 
 ```bash
 bash -n bin/browser-handler && bash -n install.sh
