@@ -220,13 +220,14 @@ pause is global: it affects all instances.
 | Pause + `PAUSED` | Model paused |
 | Triangle + `EXPOSED` | Some browser (own or foreign) listens outside `127.0.0.1` |
 
-The menu shows one line per Claude Code session, with its name, color and
-project; if it has a browser, also its port, tabs and pending approvals, and a
-submenu with the tabs (choosing one brings that browser and tab to the front)
-and Stop. Instances without a live session follow. It also shows other
-browsers with a debugging port and the profiles that belong to no live session,
-with their size, and offers Start (per browser), Pause/Resume the model,
-Clean profiles (with confirmation), View actions and View log.
+The menu keeps only the essentials at the top: one line per open browser,
+named after its Claude Code session (with its color; the project too if the
+name does not contain it), with port, tabs and pending approvals, and a submenu
+with the tabs (choosing one brings that browser and tab to the front) and Stop;
+other browsers with a debugging port, if any; and Pause/Resume the model. The
+rest lives under More: Start (per browser), Default browser, Clean profiles
+(with confirmation and sizes), View actions, View log and Exit. The menu is
+built when it opens, so submenus open without delay.
 
 ## MCP
 

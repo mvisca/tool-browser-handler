@@ -108,55 +108,79 @@ def with_pending(t, i):
     return t + (f" · {n} pending" if n else "")
 
 
-def session_title(x, i=None):
-    """Una línea por sesión de Claude Code: nombre, proyecto y, si tiene navegador, puerto y pestañas."""
-    name = f"{x['name']} · " if x.get("name") else ""
-    t = f"{dot(x.get('color'))}{name}{Path(x['cwd']).name or x['cwd']}"
-    if i is None:
-        return t + " · no browser"
-    return with_pending(f"{t} · :{i['port']} · {plural(i['tabs'], 'tab')}", i)
+LABEL_MAX = 28   # caracteres del nombre de sesión o instancia en el menú
+TAB_MAX = 40     # caracteres del título de una pestaña
+
+
+def clip(t, n):
+    t = t.strip()
+    return t if len(t) <= n else t[:n - 1] + "…"
+
+
+def session_title(x, i):
+    """Sesión con navegador: nombre (y proyecto si el nombre no lo contiene), puerto y pestañas."""
+    project = Path(x["cwd"]).name or x["cwd"]
+    name = x.get("name") or project
+    label = name if project in name else f"{name} · {project}"
+    return with_pending(f"{dot(x.get('color'))}{clip(label, LABEL_MAX)} · :{i['port']} · {plural(i['tabs'], 'tab')}", i)
 
 
 def instance_title(i):
-    return with_pending(f"{i['name']} · :{i['port']} · {plural(i['tabs'], 'tab')}", i)
+    return with_pending(f"{clip(i['name'], LABEL_MAX)} · :{i['port']} · {plural(i['tabs'], 'tab')}", i)
 
 
 def tabs_menu(i):
     """Pestañas de la instancia: elegir una la pone al frente en su navegador."""
-    out = []
-    for p in i.get("pages") or []:
-        t = (p.get("title") or p.get("url") or "(untitled)").strip()
-        out.append(item(t if len(t) <= 60 else t[:59] + "…", "focus:", (i["port"], p["id"], i.get("browser_pid"))))
+    out = [item(clip(p.get("title") or p.get("url") or "(untitled)", TAB_MAX), "focus:",
+                (i["port"], p["id"], i.get("browser_pid"))) for p in i.get("pages") or []]
     return out + [SEP] if out else out
 
 
+def more_menu(s, insts):
+    """Lo de uso ocasional: arrancar a mano, navegador por defecto, limpiar perfiles, acciones, log y salir."""
+    m = []
+    running = {i["name"] for i in insts}
+    installed = s.get("installed", [])
+    if not installed:
+        m.append(item("No supported browser installed"))
+    else:
+        start = [item(b.capitalize() + ("  (default)" if b == s.get("default") else ""), "start:", b)
+                 for b in installed if b not in running]
+        if start:
+            m.append(item("Start", sub=start))
+        m.append(item("Default browser" + ("" if s.get("default") else ": not chosen"), sub=[
+            item(b.capitalize() + ("  ✓" if b == s.get("default") else "")
+                 + ("  (recommended)" if b == s.get("recommended") else "")
+                 + ("  (your usual browser)" if b == s.get("habitual") else ""), "use:", b)
+            for b in installed]))
+    profiles = s.get("profiles", [])
+    if profiles:
+        total = sum(p["kb"] for p in profiles) // 1024
+        m.append(item(f"Clean profiles ({total} MB)", sub=[
+            item("Confirm: delete all" + (" (closes the browser)" if insts else ""), "clean:", None), SEP] +
+            [item(f"Only {clip(p['name'], LABEL_MAX)} · {p['kb'] // 1024} MB", "clean:", p["name"]) for p in profiles]))
+    m += [item("View actions", "actions:", enabled=actions_file().exists()),
+          item("View log", "log:", enabled=latest_log() is not None), SEP, item("Exit", "quit:")]
+    return m
+
+
 def menu_model(s, busy=False):
-    """Lista de items del menú: dicts de item() o SEP."""
+    """Lista de items del menú: dicts de item() o SEP. Arriba solo lo esencial: sesiones con navegador y pausa."""
     if s is None:
-        return [item("browser-handler: could not read the state"), SEP, item("Quit", "quit:")]
+        return [item("browser-handler: could not read the state"), SEP, item("Exit", "quit:")]
     m = []
     insts = s.get("instances", [])
-    sessions = s.get("sessions", [])
-    by_owner = {owner_pid(i["name"]): i for i in insts if owner_pid(i["name"])}
-    live = {x["pid"] for x in sessions}
+    sessions = {x["pid"]: x for x in s.get("sessions", [])}
 
-    def add_instance(title, i, color=None):
-        m.append(item(title, sub=None if busy else tabs_menu(i) + [item("Stop", "stop:", i["name"])], color=color))
+    for i in insts:
+        x = sessions.get(owner_pid(i["name"]))
+        m.append(item(session_title(x, i) if x else instance_title(i),
+                      sub=None if busy else tabs_menu(i) + [item("Stop", "stop:", i["name"])],
+                      color=x.get("color") if x else None))
         for p in i.get("pending") or []:
             m.append(item(f"   waiting for approval: {p['method']}"))
-
-    # Una línea por sesión (primero las que tienen navegador); después las instancias sin sesión viva
-    for x in sorted(sessions, key=lambda x: x["pid"] not in by_owner):
-        i = by_owner.get(x["pid"])
-        if i:
-            add_instance(session_title(x, i), i, x.get("color"))
-        else:
-            m.append(item(session_title(x), color=x.get("color")))
-    for i in insts:
-        if owner_pid(i["name"]) not in live:
-            add_instance(instance_title(i), i)
-    if not sessions and not insts:
-        m.append(item(f"browser-handler stopped (port {s['port']})"))
+    if not insts:
+        m.append(item("No browser open"))
     if s.get("paused"):
         m.append(item("PAUSED: the model cannot act"))
     others = s.get("others", [])
@@ -165,42 +189,12 @@ def menu_model(s, busy=False):
         for o in others:
             mark = "⚠ EXPOSED · " if o["exposed"] else ""
             m.append(item(f"   {mark}{o['name']} · pid {o['pid']} · {o['addr']}"))
-    profiles = s.get("profiles", [])
-    # Los perfiles de una sesión viva ya se ven en su línea: aquí solo los de nombre y los sin sesión
-    loose = [p for p in profiles if owner_pid(p["name"]) not in live]
-    if loose:
-        m += [SEP, item(f"Saved profiles: {len(loose)} · {sum(p['kb'] for p in loose) // 1024} MB")]
-        for p in loose:
-            m.append(item(f"   {p['name']} · {p['kb'] // 1024} MB"))
     m.append(SEP)
     if busy:
         m.append(item("Working…"))
     else:
-        running = {i["name"] for i in insts}
-        installed = s.get("installed", [])
-        if not installed:
-            m.append(item("No supported browser installed"))
-        else:
-            sub = [item(b.capitalize() + ("  (default)" if b == s.get("default") else ""), "start:", b)
-                   for b in installed if b not in running]
-            if sub:
-                m.append(item("Start", sub=sub))
-            m.append(item("Default browser" + ("" if s.get("default") else ": not chosen"), sub=[
-                item(b.capitalize() + ("  ✓" if b == s.get("default") else "")
-                     + ("  (recommended)" if b == s.get("recommended") else "")
-                     + ("  (your usual browser)" if b == s.get("habitual") else ""), "use:", b)
-                for b in installed]))
-        if s.get("paused"):
-            m.append(item("Resume the model", "resume:"))
-        else:
-            m.append(item("Pause the model", "pause:"))
-        if profiles:
-            m.append(item("Clean profiles", sub=[
-                item("Confirm: delete all" + (" (closes the browser)" if insts else ""), "clean:", None)] +
-                [item(f"Only {p['name']}", "clean:", p["name"]) for p in profiles]))
-    m.append(item("View actions", "actions:", enabled=actions_file().exists()))
-    m.append(item("View log", "log:", enabled=latest_log() is not None))
-    m += [SEP, item("Quit icon", "quit:")]
+        m.append(item("Resume the model", "resume:") if s.get("paused") else item("Pause the model", "pause:"))
+        m.append(item("More", sub=more_menu(s, insts)))
     return m
 
 
@@ -238,7 +232,7 @@ if objc is not None:
             if sep != -1:
                 s.addAttributes_range_(attr(reg, secondary), (sep, len(title) - sep))
             return s
-        if title.startswith(("Saved profiles:", "Others with a debugging port")):
+        if title.startswith("Others with a debugging port"):
             s = NSMutableAttributedString.alloc().initWithString_attributes_(title, attr(bold, label))
             paren = title.find(" (")
             if paren != -1:
@@ -265,6 +259,7 @@ if objc is not None:
             self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
             self.menu = NSMenu.alloc().init()
             self.menu.setAutoenablesItems_(False)
+            self.menu.setDelegate_(self)   # se rellena al abrirse: rehacerlo abierto retrasa los submenús
             self.item.setMenu_(self.menu)
             self.timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(POLL, self, "tick:", None, True)
             NSRunLoop.currentRunLoop().addTimer_forMode_(self.timer, NSRunLoopCommonModes)
@@ -371,6 +366,8 @@ if objc is not None:
                 btn.setAppearsDisabled_(dimmed)
             except AttributeError:
                 pass
+
+        def menuNeedsUpdate_(self, menu):
             self.menu.removeAllItems()
             self.fill(self.menu, menu_model(self.state, self.busy))
 
