@@ -3,8 +3,9 @@
 
 Usage: browser-handler-proxy --instance NAME --port PORT --browser-bin PATH --profile-dir DIR [-- browser args]
 
-Launches the browser with --remote-debugging-pipe (the child reads commands from fd 3 and writes to fd 4;
-JSON messages terminated by \\0) and exposes CDP only on 127.0.0.1:PORT (HTTP + WS). Multiplexes several WS
+Launches the browser with --remote-debugging-pipe (JSON messages terminated by \\0): on macOS/Linux the child
+reads commands from fd 3 and writes to fd 4; on Windows it gets the two inherited pipe handles in
+--remote-debugging-io-pipes=<read>,<write>. The browser never opens a CDP port of its own and exposes CDP only on 127.0.0.1:PORT (HTTP + WS). Multiplexes several WS
 clients over the pipe by rewriting ids and passes each command through the Gate (pause → whitelist → approver).
 Ready = writes $BROWSER_HANDLER_STATE_DIR/instances/<instance>.json; removes it on exit.
 Exit: 0 normal (SIGTERM/SIGINT or the browser died), 3 port in use, 1 the browser did not start.
@@ -12,7 +13,6 @@ Exit: 0 normal (SIGTERM/SIGINT or the browser died), 3 port in use, 1 the browse
 import argparse
 import asyncio
 import html
-import fcntl
 import itertools
 import json
 import os
@@ -22,6 +22,7 @@ import shlex
 import signal
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +32,7 @@ sys.path.insert(0, str(REPO / "lib"))
 from aiohttp import WSMsgType, web  # noqa: E402
 
 from browser_handler.gate import ActionLog, Gate, Whitelist  # noqa: E402
+from browser_handler.osl import procs  # noqa: E402
 
 STATE = Path(os.environ.get("BROWSER_HANDLER_STATE_DIR") or Path.home() / ".local/state/browser-handler")
 ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
@@ -60,6 +62,123 @@ def color_icon(hex):
     svg = f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='{hex}'/></svg>"
     return "data:image/svg+xml," + svg.replace("#", "%23").replace("<", "%3C").replace(">", "%3E")
 ATTACH_METHODS = ("Target.setAutoAttach", "Target.attachToTarget")
+# Security invariant: the browser never opens a CDP port of its own (only the pipe behind the gate)
+PORT_FLAGS = ("--remote-debugging-port", "--remote-debugging-address")
+FLATPAK_EXPORT_RE = re.compile(r"/flatpak/exports/bin/([A-Za-z0-9_.-]+)$")
+
+
+def safe_extra(extra):
+    """Extra browser args without the flags that would open a CDP port."""
+    out = []
+    for a in extra:
+        if any(a == f or a.startswith(f + "=") for f in PORT_FLAGS):
+            print(f"browser-handler-proxy: ignored {a.split('=')[0]} (CDP only via the proxy)", file=sys.stderr)
+            continue
+        out.append(a)
+    return out
+
+
+def browser_cmd(browser_bin, profile_dir, extra, pipe_flags, platform=None):
+    platform = platform or sys.platform
+    args = [*pipe_flags, f"--user-data-dir={profile_dir}", "--no-first-run", "--no-default-browser-check"]
+    if platform == "darwin":
+        args.append("--use-mock-keychain")
+    args += safe_extra(extra)
+    m = FLATPAK_EXPORT_RE.search(browser_bin) if platform.startswith("linux") else None
+    if m:
+        # The flatpak sandbox only receives the fds it is told to forward
+        return ["flatpak", "run", "--forward-fd=3", "--forward-fd=4", m.group(1), *args]
+    return [browser_bin, *args]
+
+
+def remap_fds(mapping):
+    """In the child (preexec): put each source fd on its target fd ({target: source}). Sources are first
+    moved off the targets so a dup2 never clobbers another source; dup2 leaves the targets inheritable
+    (the rest of Python's fds are not)."""
+    moved = {}
+    for target, src in mapping.items():
+        fd = src
+        while fd in mapping:
+            fd = os.dup(fd)
+        moved[target] = fd
+    for target, fd in moved.items():
+        os.dup2(fd, target)
+
+
+def windows_spawn(to_r, from_w, msvcrt=None, os_mod=os, subprocess_mod=subprocess):
+    """Windows: (pipe flags, spawn kwargs). The child inherits only the two pipe handles (and its stdio)."""
+    if msvcrt is None:
+        import msvcrt
+    hr, hw = msvcrt.get_osfhandle(to_r), msvcrt.get_osfhandle(from_w)
+    os_mod.set_handle_inheritable(hr, True)
+    os_mod.set_handle_inheritable(hw, True)
+    si = subprocess_mod.STARTUPINFO()
+    si.lpAttributeList = {"handle_list": [hr, hw]}
+    flags = ["--remote-debugging-pipe", f"--remote-debugging-io-pipes={hr},{hw}"]
+    return flags, {"close_fds": True, "startupinfo": si,
+                   "creationflags": subprocess_mod.CREATE_NEW_PROCESS_GROUP}
+
+
+class ThreadPipe:
+    """Pipe I/O with threads (Windows: anonymous pipes have no overlapped I/O for the Proactor loop).
+    Feeds a StreamReader and offers the write()/is_closing()/close() of a write transport."""
+
+    def __init__(self, loop, rfd, wfd, reader):
+        self.loop, self.rfd, self.wfd, self.reader = loop, rfd, wfd, reader
+        self.closing = False
+        self.lock = threading.Condition()
+        self.pending = []
+        threading.Thread(target=self._read, daemon=True).start()
+        threading.Thread(target=self._write, daemon=True).start()
+
+    def _call(self, fn, *a):
+        try:
+            self.loop.call_soon_threadsafe(fn, *a)
+        except RuntimeError:  # loop already closed
+            pass
+
+    def _read(self):
+        try:
+            while True:
+                chunk = os.read(self.rfd, 65536)
+                if not chunk:
+                    break
+                self._call(self.reader.feed_data, chunk)
+        except OSError:
+            pass
+        finally:
+            os.close(self.rfd)
+            self._call(self.reader.feed_eof)
+
+    def _write(self):
+        try:
+            while True:
+                with self.lock:
+                    while not self.pending and not self.closing:
+                        self.lock.wait()
+                    if not self.pending:
+                        return
+                    data = b"".join(self.pending)
+                    self.pending.clear()
+                while data:
+                    data = data[os.write(self.wfd, data):]
+        except OSError:
+            self.closing = True
+        finally:
+            os.close(self.wfd)
+
+    def write(self, data):
+        with self.lock:
+            self.pending.append(data)
+            self.lock.notify()
+
+    def is_closing(self):
+        return self.closing
+
+    def close(self):
+        with self.lock:
+            self.closing = True
+            self.lock.notify()
 
 
 def parse_args(argv):
@@ -136,6 +255,7 @@ class Proxy:
         self.parked = []
         self.parked_sids = set()
         self.proc = None
+        self.platform = sys.platform
         self.ready = asyncio.Event()
         self.stop = asyncio.Event()
         self.signaled = False
@@ -153,38 +273,36 @@ class Proxy:
     # --- Browser and pipe ---
 
     async def launch(self):
-        to_r, to_w = os.pipe()  # proxy → browser (child's fd 3)
-        from_r, from_w = os.pipe()  # browser → proxy (child's fd 4)
-
-        def child_fds():
-            # Move the ends to high fds first: a direct dup2 would clobber them if they already occupy 3 or 4.
-            # dup2 leaves 3 and 4 inheritable; the rest of Python's fds are CLOEXEC.
-            a = fcntl.fcntl(to_r, fcntl.F_DUPFD_CLOEXEC, 10)
-            b = fcntl.fcntl(from_w, fcntl.F_DUPFD_CLOEXEC, 10)
-            os.dup2(a, 3)
-            os.dup2(b, 4)
-
-        cmd = [self.args.browser_bin, "--remote-debugging-pipe", f"--user-data-dir={self.args.profile_dir}",
-               "--no-first-run", "--no-default-browser-check"]
-        if sys.platform == "darwin":
-            cmd.append("--use-mock-keychain")
-        cmd += self.args.extra
-        log = open(STATE / f"{self.instance}.browser.log", "ab")
+        to_r, to_w = os.pipe()  # proxy → browser (child's fd 3 / read handle)
+        from_r, from_w = os.pipe()  # browser → proxy (child's fd 4 / write handle)
+        windows = self.platform == "win32"
         try:
-            self.proc = await asyncio.create_subprocess_exec(
-                *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
-                # No pass_fds: it would require 3 and 4 to already exist in the proxy; close_fds=False is safe
-                # because Python's fds are not inheritable.
-                close_fds=False, preexec_fn=child_fds, start_new_session=True,
-            )
+            if windows:
+                pipe_flags, spawn = windows_spawn(to_r, from_w)
+            else:
+                # close_fds=False is safe: Python's fds are not inheritable, only the dup2'ed 3 and 4 are
+                pipe_flags = ["--remote-debugging-pipe"]
+                spawn = {"close_fds": False, "start_new_session": True,
+                         "preexec_fn": lambda: remap_fds({3: to_r, 4: from_w})}
+            cmd = browser_cmd(self.args.browser_bin, self.args.profile_dir, self.args.extra, pipe_flags,
+                              self.platform)
+            with open(STATE / f"{self.instance}.browser.log", "ab") as log:
+                self.proc = await asyncio.create_subprocess_exec(
+                    *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log, **spawn)
+        except BaseException:
+            os.close(to_w)
+            os.close(from_r)
+            raise
         finally:
-            log.close()
             os.close(to_r)
             os.close(from_w)
         loop = asyncio.get_running_loop()
         reader = asyncio.StreamReader(limit=2 ** 31)
-        await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(from_r, "rb", 0))
-        self.wtransport, _ = await loop.connect_write_pipe(asyncio.Protocol, os.fdopen(to_w, "wb", 0))
+        if windows:
+            self.wtransport = ThreadPipe(loop, from_r, to_w, reader)
+        else:
+            await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(from_r, "rb", 0))
+            self.wtransport, _ = await loop.connect_write_pipe(asyncio.Protocol, os.fdopen(to_w, "wb", 0))
         # Strong reference: asyncio only keeps weak references to tasks and the GC would destroy
         # the pipe reader mid-wait (the proxy would exit and kill the browser).
         self.bg_tasks = [asyncio.create_task(self.read_pipe(reader)), asyncio.create_task(self.watch_browser())]
@@ -199,14 +317,11 @@ class Proxy:
         # The proxy runs detached: if the owner agent dies without going through SessionEnd, it shuts itself down
         while True:
             await asyncio.sleep(OWNER_POLL)
-            try:
-                os.kill(pid, 0)
-            except ProcessLookupError:
+            # Not os.kill(pid, 0): on Windows it terminates the process
+            if not procs.is_alive(pid):
                 self.owner_gone = True
                 self.stop.set()
                 return
-            except PermissionError:
-                pass
             self.session_name = self.read_session_name()
             self.session_color = self.read_session_color()
 
@@ -625,6 +740,18 @@ class Proxy:
         self.signaled = True
         self.stop.set()
 
+    def install_signals(self, loop):
+        if self.platform == "win32":
+            # add_signal_handler is POSIX-only: Ctrl+C / CTRL_BREAK arrive as SIGINT / SIGBREAK
+            def handler(signum, frame):
+                loop.call_soon_threadsafe(self.on_signal)
+            for sig in (signal.SIGINT, getattr(signal, "SIGBREAK", None)):
+                if sig is not None:
+                    signal.signal(sig, handler)
+        else:
+            for sig in (signal.SIGTERM, signal.SIGINT):
+                loop.add_signal_handler(sig, self.on_signal)
+
     async def run(self):
         STATE.mkdir(parents=True, exist_ok=True)
         runner = web.AppRunner(self.make_app(), access_log=None, handle_signals=False)
@@ -637,9 +764,7 @@ class Proxy:
             await runner.cleanup()
             return 3
 
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGTERM, signal.SIGINT):
-            loop.add_signal_handler(sig, self.on_signal)
+        self.install_signals(asyncio.get_running_loop())
 
         try:
             await self.launch()
