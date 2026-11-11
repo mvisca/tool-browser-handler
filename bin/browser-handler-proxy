@@ -39,14 +39,26 @@ OWNER_RE = re.compile(r"\.s(\d+)$")  # session instance: <browser>.s<agent pid>
 OWNER_POLL = float(os.environ.get("BROWSER_HANDLER_OWNER_POLL") or 5)  # s: owner alive and session name
 CLAUDE_SESSIONS = Path(os.environ.get("BROWSER_HANDLER_CLAUDE_SESSIONS") or Path.home() / ".claude/sessions")
 OWNER_PATH = "/_browser-handler/owner"
+# Claude Code session colors (/color) as hex: favicon dot and bar of the session tab
+SESSION_COLORS = {"red": "#e5484d", "orange": "#f76b15", "yellow": "#ffc53d", "green": "#30a46c", "blue": "#0090ff",
+                  "purple": "#8e4ec6", "pink": "#d6409f", "cyan": "#00a2c7"}
+NO_COLOR = "#8b8d98"
 OWNER_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="60">
-<title>{name}</title></head><body style="font-family:Arial,sans-serif;margin:3em">
+<title>{name}</title><link id="fav" rel="icon" href="{icon}"></head>
+<body style="font-family:Arial,sans-serif;margin:0">
+<div id="bar" style="height:10px;background:{hex}"></div><div style="margin:3em">
 <h1 id="n" style="font-family:Arial,sans-serif">{name}</h1>
-<p style="color:#666">Browser of session <b id="n2">{name}</b> · instance {instance} · pid {pid}</p>
+<p style="color:#666">Browser of session <b id="n2">{name}</b> · instance {instance} · pid {pid}</p></div>
 <script>setInterval(async()=>{{try{{const r=await fetch("{path}.json");const j=await r.json();
-for(const id of["n","n2"])document.getElementById(id).textContent=j.name;document.title=j.name}}catch(e){{}}}},{poll});</script>
+for(const id of["n","n2"])document.getElementById(id).textContent=j.name;document.title=j.name;
+document.getElementById("bar").style.background=j.hex;document.getElementById("fav").href=j.icon}}catch(e){{}}}},{poll});</script>
 </body></html>
 """
+
+
+def color_icon(hex):
+    svg = f"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><circle cx='8' cy='8' r='7' fill='{hex}'/></svg>"
+    return "data:image/svg+xml," + svg.replace("#", "%23").replace("<", "%3C").replace(">", "%3E")
 ATTACH_METHODS = ("Target.setAutoAttach", "Target.attachToTarget")
 
 
@@ -132,6 +144,7 @@ class Proxy:
         m = OWNER_RE.search(self.instance)
         self.owner_pid = int(m.group(1)) if m else None
         self.session_name = self.read_session_name() if self.owner_pid else None
+        self.session_color = self.read_session_color() if self.owner_pid else None
         self.owner_tid = None  # tab 1 with the session name: hidden from clients
         self.hidden_sids = set()
         self.hidden_tids = set()  # the session page and its "tab" target
@@ -195,6 +208,24 @@ class Proxy:
             except PermissionError:
                 pass
             self.session_name = self.read_session_name()
+            self.session_color = self.read_session_color()
+
+    def read_session_color(self):
+        # Last agent-color of the session transcript (only its tail: it can weigh hundreds of MB)
+        try:
+            info = json.loads((CLAUDE_SESSIONS / f"{self.owner_pid}.json").read_text())
+            slug = re.sub(r"[^A-Za-z0-9]", "-", info["cwd"])
+            path = CLAUDE_SESSIONS.parent / "projects" / slug / f"{info['sessionId']}.jsonl"
+            with open(path, "rb") as f:
+                f.seek(max(0, path.stat().st_size - 4_000_000))
+                found = re.findall(rb'"agentColor":"([a-z]+)"', f.read())
+            return found[-1].decode() if found else None
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+
+    def owner_style(self):
+        hex = SESSION_COLORS.get(self.session_color or "", NO_COLOR)
+        return {"hex": hex, "icon": color_icon(hex)}
 
     def read_session_name(self):
         # Claude Code name (/rename); if none, the session folder recorded by the hook
@@ -514,12 +545,13 @@ class Proxy:
             raise web.HTTPNotFound()
         return web.Response(content_type="text/html", text=OWNER_HTML.format(
             name=html.escape(self.session_name), instance=html.escape(self.instance), pid=self.owner_pid,
-            path=OWNER_PATH, poll=int(OWNER_POLL * 1000)))
+            path=OWNER_PATH, poll=int(OWNER_POLL * 1000), **self.owner_style()))
 
     async def owner_json(self, request):
         if not self.owner_pid:
             raise web.HTTPNotFound()
-        return web.json_response({"name": self.session_name, "pid": self.owner_pid})
+        return web.json_response({"name": self.session_name, "pid": self.owner_pid, "color": self.session_color,
+                                  **self.owner_style()})
 
     async def state(self, request):
         return web.json_response({

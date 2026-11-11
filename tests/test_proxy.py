@@ -540,12 +540,20 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
             assert changed == ["NT-2"]
         finally:
             await c.close()
-        # Revalidation: a /rename is reflected without restarting
-        (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "Renombrada"}))
+        assert 'background:#8b8d98' in page   # no /color yet: neutral bar and favicon
+        # Revalidation: a /rename and a /color are reflected without restarting
+        (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "Renombrada", "sessionId": "sid",
+                                                         "cwd": "/tmp/proj"}))
+        proj = tmp_path / "projects" / "-tmp-proj"
+        proj.mkdir(parents=True)
+        (proj / "sid.jsonl").write_text('{"type":"agent-color","agentColor":"blue"}\n'
+                                        '{"type":"agent-color","agentColor":"red"}\n')
         await asyncio.sleep(0.6)
         async with aiohttp.ClientSession() as s:
             async with s.get(p.base + "/_browser-handler/owner.json") as r:
-                assert (await r.json())["name"] == "Renombrada"
+                j = await r.json()
+        assert (j["name"], j["color"], j["hex"]) == ("Renombrada", "red", "#e5484d")
+        assert j["icon"].startswith("data:image/svg+xml,") and "%23e5484d" in j["icon"]
     finally:
         p.stop()
 
