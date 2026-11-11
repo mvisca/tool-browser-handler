@@ -1,0 +1,141 @@
+"""Claude Code hooks: session-start, session-end (read the hook JSON from stdin) and _reap (detached,
+after a session closes)."""
+import contextlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+
+from ..osl import procs
+from .common import REAP_GRACE, load_config, say
+from .sessions import gc_sessions, live_sessions, prune_logs
+
+ID_RE = re.compile(r"[A-Za-z0-9-]+")
+PKG_PARENT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))  # lib/
+
+
+def hook_field(name, raw):
+    """String field of the hook JSON; regex fallback if it does not parse (like the bash version)."""
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            v = data.get(name)
+            return v if isinstance(v, str) else ""
+    except ValueError:
+        pass
+    m = re.search(r'"%s" *: *"([^"]*)"' % re.escape(name), raw)
+    return m.group(1) if m else ""
+
+
+def _read_stdin():
+    try:
+        return sys.stdin.read()
+    except (OSError, ValueError):
+        return ""
+
+
+def _agent(cfg, source=None):
+    return procs.agent_pid(os.getppid(), sessions_dir=cfg.claude_sessions, source=source)
+
+
+def _no_default(cfg):
+    from . import instances as inst
+    try:
+        return not inst.default_browser(cfg)
+    except SystemExit:
+        return True
+
+
+def session_start(args, cfg=None, stdin=None, source=None):
+    cfg = cfg or load_config()
+    raw = _read_stdin() if stdin is None else stdin
+    sid = hook_field("session_id", raw)
+    if not ID_RE.fullmatch(sid):
+        return 0
+    found = _agent(cfg, source)
+    if not found:
+        return 0
+    apid, atype = found
+    cwd = hook_field("cwd", raw) or os.getcwd()
+    os.makedirs(cfg.sessions, exist_ok=True)
+    for f in os.listdir(cfg.sessions):
+        path = os.path.join(cfg.sessions, f)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                first = fh.readline().split()
+        except OSError:
+            continue
+        if first and first[0] == str(apid):
+            with contextlib.suppress(OSError):
+                os.remove(path)
+    with open(os.path.join(cfg.sessions, sid), "w", encoding="utf-8") as f:
+        f.write(f"{apid} {atype} {cwd}\n")
+    prune_logs(cfg)
+    if _no_default(cfg):
+        from . import instances as inst
+        say(inst.choose_msg(cfg))  # hook stdout: agent context
+    return 0
+
+
+def spawn_reap(cfg, apid):
+    """Launches `_reap <apid>` detached, output appended to $STATE/reap.log."""
+    cmd = [sys.executable, "-m", "browser_handler.cli", "_reap", str(apid or "")]
+    env = dict(os.environ)
+    env["PYTHONPATH"] = PKG_PARENT + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    kw = {}
+    if os.name == "nt":
+        kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kw["start_new_session"] = True
+    with open(os.path.join(cfg.state_dir, "reap.log"), "ab") as log:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, close_fds=True, **kw)
+
+
+def session_end(args, cfg=None, stdin=None, source=None, spawn=None):
+    cfg = cfg or load_config()
+    raw = _read_stdin() if stdin is None else stdin
+    sid = hook_field("session_id", raw)
+    apid = ""
+    if ID_RE.fullmatch(sid):
+        path = os.path.join(cfg.sessions, sid)
+        if os.path.isfile(path):
+            with contextlib.suppress(OSError):
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    first = f.readline().split()
+                apid = first[0] if first else ""
+            with contextlib.suppress(OSError):
+                os.remove(path)
+    if hook_field("reason", raw) == "clear":  # /clear opens another session in the same process
+        return 0
+    os.makedirs(cfg.state_dir, exist_ok=True)
+    if not apid:
+        found = _agent(cfg, source)
+        apid = str(found[0]) if found else ""
+    (spawn or spawn_reap)(cfg, apid)
+    return 0
+
+
+def reap(args, cfg=None, source=None, sleep=time.sleep, grace=REAP_GRACE):
+    """After a session closes: waits for its process to exit, closes its session instance (and those of
+    other dead agents) and, if no session nor active `claude` process remains, stop --all + clean."""
+    cfg = cfg or load_config()
+    src = source if source is not None else procs.default_source()
+    ending = args[0] if args and args[0] else ""
+    if ending.isdigit():
+        for _ in range(120):
+            if not src.is_alive(int(ending)):
+                break
+            sleep(0.5)
+    gc_sessions(cfg, source=src)
+    prune_logs(cfg)
+    sleep(grace)
+    if live_sessions(cfg, source=src):
+        return 0
+    print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} last session closed: stop --all + clean", flush=True)
+    from . import instances as inst
+    inst.stop(["--all"])
+    inst.clean([])
+    gc_sessions(cfg, source=src)
+    return 0
