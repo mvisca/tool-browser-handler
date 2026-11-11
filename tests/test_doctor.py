@@ -3,6 +3,8 @@ import json
 import os
 import subprocess
 
+import sys
+
 import aiohttp
 import pytest
 
@@ -52,8 +54,16 @@ def lines(r, kind):
     return [l for l in r.stdout.splitlines() if l.startswith(kind)]
 
 
+MAC = sys.platform == "darwin"
+
+
 def test_todo_ok(cli):
     cli.run("start", check=True)
+    if not MAC:
+        # Linux/Windows: the icon counts as running if a browser-handler-tray process exists
+        write_fake(cli.bindir, "browser-handler-tray", "import time; time.sleep(60)\n")
+        script = cli.bindir / ("browser-handler-tray.py" if os.name == "nt" else "browser-handler-tray")
+        cli.agents.append(subprocess.Popen([sys.executable, str(script)]))
     r = cli.doctor()
     assert r.returncode == 0, r.stdout + r.stderr
     assert "chrome" in r.stdout.splitlines()[0]
@@ -63,7 +73,8 @@ def test_todo_ok(cli):
         assert que in oks, (que, r.stdout)
     # No `claude mcp …`: it could launch mcp-serve
     assert not cli.claude_log.exists()
-    assert f"list {LABEL}" in cli.launchctl_log.read_text()
+    if MAC:
+        assert f"list {LABEL}" in cli.launchctl_log.read_text()
 
 
 def test_proxy_caido_falla_con_accion(cli):
@@ -164,6 +175,8 @@ def test_mcp_registro_leido_de_los_ficheros(cli):
     assert not cli.claude_log.exists()
 
 
+@pytest.mark.skipif(not MAC, reason="launchd check is macOS only; on Linux/Windows the icon check scans the real "
+                    "processes (covered by test_icon_check_linux_windows in test_status_doctor_py.py)")
 def test_icono_caido(cli):
     cli.run("start", check=True)
     write_fake(cli.bindir, "launchctl", "raise SystemExit(113)\n")

@@ -13,8 +13,9 @@ automatic cleanup.
 - One ephemeral instance per agent session, with a single MCP server.
 - Optional named profiles, each with its own fixed port.
 - `doctor`: read-only diagnostics when a tool fails.
-- Menu bar icon: instances, pause, pending approvals and any other debugging
-  port on the Mac.
+- macOS, Linux and Windows: same commands and output.
+- Tray icon (menu bar on macOS): instances, pause, pending approvals and any
+  other debugging port on the machine.
 - Profile cleanup when the last Claude Code session closes.
 
 Human control design: `HUMAN-CONTROL.md` (SPEC-001 in feinai).
@@ -22,26 +23,70 @@ Diagram: `docs/arquitectura.mmd`.
 
 ## Installation
 
+Needs Python ≥ 3.10, Node.js with `npx` (for the MCP server) and Chrome,
+Brave or Chromium. What is missing is reported as what is needed.
+
+**macOS and Linux:**
+
 ```bash
-~/code/setup/tool-browser-handler/install.sh              # install
+~/code/setup/tool-browser-handler/install.sh              # install or update
 ~/code/setup/tool-browser-handler/install.sh --uninstall  # uninstall
 ```
 
-`install.sh` works from any folder and installs:
+`install.sh` is a thin wrapper: it creates the repo's `.venv` (uv, else
+`python3`), installs `requirements.txt` and runs `browser-handler setup`, which
+does the actual install. On Linux the venv is created from the system
+`python3` with `--system-site-packages`, so the tray icon can use the
+system's PyGObject (GTK); without it `setup` warns and everything else works.
 
-| Piece | Where |
+**Windows** (PowerShell, from the repo):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m pip install -e .        # creates the browser-handler.exe shim
+.venv\Scripts\browser-handler setup              # uninstall: browser-handler uninstall
+```
+
+`browser-handler setup` installs:
+
+| Piece | macOS | Linux | Windows |
+|---|---|---|---|
+| CLI `browser-handler` | link in `~/.local/bin` | link in `~/.local/bin` | `.venv\Scripts\browser-handler.exe` |
+| Icon at login | LaunchAgent `io.github.mvisca.browser-handler-menubar` | `~/.config/autostart/browser-handler-tray.desktop` | `HKCU\…\CurrentVersion\Run` value |
+| Skill | link at `~/.claude/skills/browser-handler` | same | same (needs permission to create symlinks) |
+| `SessionStart` / `SessionEnd` hooks and `allow` / `ask` permissions | `~/.claude/settings.json` | same | same |
+
+The hooks call the installed CLI by absolute path. On install or update it
+relaunches the icon, so that it uses the new code. It also migrates older
+installs (bash CLI, `chrome-dev`, `browser-dev`).
+
+`browser-handler uninstall` (or `install.sh --uninstall`) removes the link,
+the autostart entry, the running icon, the hooks and the permissions; it
+keeps the profiles, the state and the `.venv`.
+
+### Browsers searched
+
+In this order of locations; the first installed of Chrome, Brave, Chromium
+is listed first.
+
+| OS | Locations |
 |---|---|
-| CLI `browser-handler` | link in `~/.local/bin` |
-| Icon | LaunchAgent `io.github.mvisca.browser-handler-menubar` (starts at login) |
-| Python environment (proxy, icon, tests) | repo `.venv/` (uv, `requirements.txt`) |
-| `SessionStart` / `SessionEnd` hooks and `allow` / `ask` permissions | `~/.claude/settings.json` |
+| macOS | `/Applications`, `~/Applications` (`.app` bundles), then `PATH` |
+| Linux | `PATH` (`google-chrome`, `google-chrome-stable`, `brave-browser`, `brave`, `chromium`, `chromium-browser`), `~/.local/bin`, `/snap/bin`, flatpak exports (`/var/lib/flatpak/exports/bin`, `~/.local/share/flatpak/exports/bin`), AppImages in `~/Applications` and `~/.local/bin` |
+| Windows | `%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%` (`Google\Chrome`, `BraveSoftware\Brave-Browser`, `Chromium`) |
 
-On install or update it relaunches the icon (`launchctl kickstart -k`), so
-that it uses the new code.
+The user's habitual browser (avoided when recommending one) comes from
+LaunchServices (macOS), `xdg-settings get default-web-browser` (Linux) or the
+https UserChoice (Windows).
 
-`--uninstall` removes the link, the LaunchAgent, the hooks and the
-permissions; it keeps the profiles, the state and the `.venv`. The MCP
-requires Node (`npx`).
+### Approval dialog and icon per OS
+
+| OS | Dialog | Icon |
+|---|---|---|
+| macOS | native dialog | menu bar (AppKit): text next to the icon, colored session dots |
+| Linux | zenity, else kdialog, else tkinter | tray (pystray, AppIndicator or GTK 3 via PyGObject); optional: without a tray everything else works |
+| Windows | tkinter (bundled with Python) | notification area (pystray) |
 
 ## Commands
 
@@ -212,6 +257,8 @@ pause is global: it affects all instances.
 
 ## Icon
 
+macOS (menu bar):
+
 | In the bar | Meaning |
 |---|---|
 | Dim ladybug | No debugging port open |
@@ -219,6 +266,21 @@ pause is global: it affects all instances.
 | `⏳N` | N pending approvals |
 | Pause + `PAUSED` | Model paused |
 | Triangle + `EXPOSED` | Some browser (own or foreign) listens outside `127.0.0.1` |
+
+Linux and Windows (tray): trays show no text next to the icon, so the icon
+carries the state and the tooltip the details (state, ports, pending
+approvals).
+
+| Icon | Meaning |
+|---|---|
+| Gray ladybug | No browser open |
+| Red ladybug + blue badge with a number | That many browsers open |
+| Orange pause badge | Model paused |
+| Yellow warning triangle | Some browser listens outside `127.0.0.1` |
+| Gray `?` badge | State unreadable |
+
+Session colors show as colored emoji dots in the menu (Windows, and Linux
+with a color emoji font); on Linux without one, no dot.
 
 The menu keeps only the essentials at the top: one line per open browser,
 named after its Claude Code session (with its color; the project too if the
@@ -276,7 +338,7 @@ browser-handler mcp [dir] [--instance N]              # status
 
 ## Claude Code permissions
 
-`install.sh` adds to `~/.claude/settings.json`:
+`browser-handler setup` adds to `~/.claude/settings.json`:
 
 | Rule | Commands `Bash(browser-handler <cmd>*)` |
 |---|---|
@@ -315,6 +377,8 @@ for permission according to its default configuration.
 - **Limit:** the proxy does not protect against a model that uses the shell
   to bypass it (editing the state, killing processes, launching another
   browser, `osascript`). That is covered by Claude Code permissions.
+- Windows: the browser speaks CDP over `--remote-debugging-io-pipes` with
+  handles inherited from the proxy; no port either.
 
 ## State and data
 
@@ -329,6 +393,10 @@ for permission according to its default configuration.
 | `~/.local/state/browser-handler/<instance>.{proxy,browser,mcp-serve}.log` | Per-instance logs |
 | `~/.local/state/browser-handler/` | Also: default browser, sessions, `reap.log`, `menubar.log` |
 
+Paths above are the macOS/Linux defaults (on Linux `XDG_STATE_HOME` and
+`XDG_DATA_HOME` are honored). Windows: `%LOCALAPPDATA%\browser-handler\state`
+and `%LOCALAPPDATA%\browser-handler\data`.
+
 Variables: `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`,
 `BROWSER_HANDLER_BIN`, `BROWSER_HANDLER_APPROVER` (alternative approver),
 `BROWSER_HANDLER_APPROVE_TIMEOUT` (120 s), `BROWSER_HANDLER_MCP_VERSION`
@@ -339,7 +407,7 @@ Variables: `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`,
 ## Skill
 
 `skills/browser-handler/SKILL.md`, linked as a global skill at
-`~/.claude/skills/browser-handler` by `install.sh`. It tells Claude how to
+`~/.claude/skills/browser-handler` by `browser-handler setup`. It tells Claude how to
 check and enable the MCP, choose a mode (solo, several subagents on one
 instance, named profiles), which timeout to use, how to ask the human to log
 in, react to denials, pause and timeouts, use `doctor` on a failure and what

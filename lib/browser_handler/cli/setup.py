@@ -80,6 +80,7 @@ class Host:
     which: Optional[Callable] = None
     version: tuple = field(default_factory=lambda: tuple(sys.version_info[:2]))
     scripts_dir: Optional[str] = None  # Windows: where the browser-handler.exe shim lives
+    gi_ok: Optional[Callable] = None  # Linux: () -> can the icon's python import PyGObject (gi)?
 
     def __post_init__(self):
         self.plat = platform_key(self.platform)
@@ -121,6 +122,14 @@ class Host:
             return w if os.path.exists(w) else sys.executable
         venv = self.j(self.repo, ".venv", "bin", "python")
         return venv if os.path.exists(venv) else sys.executable
+
+    def has_gi(self):
+        if self.gi_ok is not None:
+            return self.gi_ok()
+        try:
+            return subprocess.run([self.python(), "-c", "import gi"], capture_output=True, timeout=20).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
 
     def tray_argv(self):
         return [self.python(), self.j(self.repo, "bin", "browser-handler-menubar")]
@@ -302,6 +311,10 @@ def prerequisites(host):
         _warn("needs Node.js with npx on PATH (for the MCP server); not found")
     if not browsers.installed_browsers(env=host.env, platform=host.plat, home=host.home):
         _warn("needs a Chromium-based browser (Chrome, Brave or Chromium); none found")
+    if host.plat == "linux" and not host.has_gi():
+        _warn(f"the tray icon needs PyGObject (gi, with GTK 3 or AppIndicator) importable from {host.python()} "
+              "(a venv with system site-packages sees the system's); not found. "
+              "The icon is optional: everything else works without it")
     return None
 
 

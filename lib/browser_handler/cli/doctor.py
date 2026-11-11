@@ -152,7 +152,7 @@ def check_icon(rep, plat=None, autostart=None, running=None):
         if up:
             rep.ok("icon running")
         else:
-            rep.fail(f"icon stopped → launchctl kickstart -k gui/{os.getuid()}/{MENUBAR_LABEL} (or rerun install.sh)")
+            rep.fail(f"icon stopped → launchctl kickstart -k gui/{os.getuid()}/{MENUBAR_LABEL} (or rerun browser-handler setup)")
         return
     if autostart is None:
         autostart = linux_autostart_entry() if plat == "linux" else windows_autostart_entry()

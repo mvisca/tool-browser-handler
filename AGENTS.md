@@ -20,10 +20,39 @@ If a dependency from `requirements.txt` is missing:
   `BROWSER_HANDLER_CLAUDE_JSON` (the `~/.claude.json` read by `doctor`) and `BROWSER_HANDLER_CLAUDE_SESSIONS`
   (the `~/.claude/sessions` from which `status` and the proxy get the session name). `BROWSER_HANDLER_INSTALLED` and `BROWSER_HANDLER_HABITUAL` fix the installed browsers and the user's habitual one. `BROWSER_HANDLER_TEST_AGENT="<pid> [<pid>…]"`
   makes only those pids count as agents (several = child agent under a root one) (session instances with a fake agent).
+  `BROWSER_HANDLER_NO_PROC_SCAN=1` skips the scan for foreign debugging ports; `BROWSER_HANDLER_PORT_BASE` moves the
+  fixed ports (9222…) so tests never collide with a real instance.
+- Tests that cannot run on an OS are skipped with `pytest.mark.skipif(..., reason=...)`, never silently.
+- Platform code goes in `lib/browser_handler/osl/` with injectable platform/env/home/runner, so all three OS are
+  tested on any host.
 
 ## Default quality gates
 
 ```bash
+.venv/bin/python -m py_compile bin/browser-handler   # Python launcher (bash -n no longer applies)
 bash -n install.sh
 .venv/bin/python -m pytest tests -q
 ```
+
+## Linux: suite in the `linux-gui` container
+
+Ubuntu 24.04 with chromium, zenity, node and a desktop on `DISPLAY=:1`. Python deps go in a venv inside the
+copy (nothing system-wide); on Linux the venv uses `--system-site-packages` so the tray sees the system PyGObject.
+
+```bash
+docker exec -u dev linux-gui mkdir -p /home/dev/bh
+git archive HEAD | docker exec -i -u dev linux-gui tar -x -C /home/dev/bh
+docker exec -u dev -w /home/dev/bh linux-gui bash -c \
+  'python3 -m venv --system-site-packages .venv && .venv/bin/pip install -q -r requirements.txt \
+   && .venv/bin/python -m pytest tests -q'
+docker exec -u dev linux-gui rm -rf /home/dev/bh   # remove the copy afterwards
+```
+
+Do not touch the container's real install (its `~/.local/bin/browser-handler`, `~/.claude/settings.json`).
+
+## Windows
+
+No local machine: `.github/workflows/tests.yml` runs the suite on `windows-latest`, **manual only**
+(`workflow_dispatch`). Do not trigger it nor push for it without the user's explicit approval. Notes: `.py` files
+are not executable (tests run the CLI through `sys.executable`, fakes get a `.cmd` shim), `npx` is `npx.cmd`,
+the proxy uses `--remote-debugging-io-pipes` with inherited handles, autostart is the HKCU Run value.

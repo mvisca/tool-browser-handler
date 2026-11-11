@@ -268,7 +268,7 @@ def all_titles(nodes):
 def test_frontends_mismo_modelo(mb, appkit, pyst, s, busy):
     """Both frontends render the same model: same tree, actions, args and enabled; only the dot differs."""
     model = mb.menu_model(None if s is None else state(**s), busy)
-    a, p = appkit.render(model), pyst.render(model)
+    a, p = appkit.render(model), pyst.render(model, emoji=True)
     assert strip_titles(a) == strip_titles(p)
     assert [t.replace("🟢", "●") for t in all_titles(p)] == all_titles(a)
     assert appkit.menu_model is pyst.menu_model is mb.menu_model
@@ -276,21 +276,67 @@ def test_frontends_mismo_modelo(mb, appkit, pyst, s, busy):
 
 def test_pystray_punto_de_color(mb, appkit, pyst):
     model = mb.menu_model(state(**SAMPLE))
-    assert pyst.render(model)[0][0] == "🟢 api · proj · :9226 · 1 tab · 1 pending"
+    assert pyst.render(model, emoji=True)[0][0] == "🟢 api · proj · :9226 · 1 tab · 1 pending"
     assert appkit.render(model)[0][0] == "● api · proj · :9226 · 1 tab · 1 pending"
-    assert pyst.label(mb.item("● x", color="magenta")) == "● x"
-    assert {pyst.label(mb.item("● x", color=c))[0] for c in ("red", "orange", "yellow", "green", "blue", "purple")} \
-        == set("🔴🟠🟡🟢🔵🟣")
+    assert pyst.label(mb.item("● x", color="magenta"), emoji=True) == "● x"
+    assert {pyst.label(mb.item("● x", color=c), emoji=True)[0]
+            for c in ("red", "orange", "yellow", "green", "blue", "purple")} == set("🔴🟠🟡🟢🔵🟣")
 
 
-def test_pystray_tooltip_e_icono(pyst):
-    assert pyst.tooltip(None) == "browser-handler"
-    assert pyst.tooltip(state(instances=[inst("chrome", 9222)])) == "browser-handler :9222"
-    assert pyst.icon_spec(None) == ((150, 150, 150), "?")
-    assert pyst.icon_spec(state()) == ((150, 150, 150), "")
-    assert pyst.icon_spec(state(paused=True))[1] == "II"
-    assert pyst.icon_spec(state(exposed=True)) == ((211, 47, 47), "!")
-    assert pyst.icon_image(state(exposed=True)).size == (64, 64)
+def test_pystray_sin_fuente_emoji_sin_punto(mb, pyst):
+    """Without a color emoji font GTK draws a box: no dot at all (not a plain ●, menus cannot color it)."""
+    model = mb.menu_model(state(**SAMPLE))
+    assert pyst.render(model, emoji=False)[0][0] == "api · proj · :9226 · 1 tab · 1 pending"
+    assert pyst.label(mb.item("● x", color="magenta"), emoji=False) == "x"
+    assert pyst.label(mb.item("● x"), emoji=False) == "● x"   # no color: title untouched
+
+
+def test_pystray_detecta_fuente_emoji(pyst):
+    def run(out):
+        return lambda cmd, **kw: type("R", (), {"stdout": out, "cmd": cmd})()
+
+    assert pyst.has_color_emoji("linux", run("Noto Color Emoji\n"))
+    assert not pyst.has_color_emoji("linux", run(""))
+
+    def boom(cmd, **kw):
+        raise FileNotFoundError(cmd[0])
+
+    assert not pyst.has_color_emoji("linux", boom)          # no fontconfig: no dots
+    assert pyst.has_color_emoji("win32", boom)              # Segoe UI Emoji
+    assert pyst.has_color_emoji("darwin", boom)
+
+
+def test_pystray_tooltip(pyst):
+    assert pyst.tooltip(None) == "browser-handler · state unreadable"
+    assert pyst.tooltip(state()) == "browser-handler · no browser open"
+    assert pyst.tooltip(state(instances=[inst("chrome", 9222)])) == "browser-handler · :9222"
+    t = pyst.tooltip(state(paused=True, instances=[inst("chrome", 9222, pending=["Page.navigate"])]))
+    assert t == "browser-handler · PAUSED · :9222 · 1 awaiting approval"
+    assert pyst.tooltip(state(exposed=True)).startswith("browser-handler · EXPOSED")
+
+
+def test_pystray_icono_por_estado(pyst):
+    one, two = [inst("chrome", 9222)], [inst("chrome", 9222), inst("brave", 9223)]
+    assert pyst.icon_params(None) == (pyst.GREY, "?", pyst.GREY)
+    assert pyst.icon_params(state()) == (pyst.GREY, None, None)                  # idle: gray bug, no badge
+    assert pyst.icon_params(state(instances=one)) == (pyst.RED, 1, pyst.BLUE)    # open: red bug + count
+    assert pyst.icon_params(state(instances=two))[1] == 2
+    assert pyst.icon_params(state(paused=True)) == (pyst.GREY, "pause", pyst.ORANGE)
+    assert pyst.icon_params(state(paused=True, instances=one)) == (pyst.RED, "pause", pyst.ORANGE)
+    assert pyst.icon_params(state(exposed=True, paused=True)) == (pyst.RED, "warning", pyst.YELLOW)
+
+
+def test_pystray_icono_se_dibuja(pyst):
+    pytest.importorskip("PIL", reason="Pillow is only a dependency on Linux and Windows")
+    imgs = {}
+    for name, s in (("idle", state()), ("open", state(instances=[inst("chrome", 9222)])),
+                    ("many", state(instances=[inst(f"chrome.p{i}", 9225 + i) for i in range(12)])),
+                    ("paused", state(paused=True)), ("exposed", state(exposed=True)), ("unknown", None)):
+        img = pyst.icon_image(s)
+        assert img.size == (64, 64) and img.mode == "RGBA"
+        assert img.getbbox() is not None
+        imgs[name] = img.tobytes()
+    assert len(set(imgs.values())) == len(imgs)   # every state looks different
 
 
 def test_pystray_sin_bandeja(pyst):

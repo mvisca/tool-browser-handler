@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from . import menu
-from .menu import POLL, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status, title_for
+from .menu import POLL, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status
 from .osl import platform_key
 
 EMOJI = {"red": "🔴", "orange": "🟠", "yellow": "🟡", "green": "🟢", "blue": "🔵", "purple": "🟣",
@@ -21,46 +21,137 @@ EMOJI = {"red": "🔴", "orange": "🟠", "yellow": "🟡", "green": "🟢", "bl
 NAME = "browser-handler"
 GONE = " (everything else works without the icon)"
 
+_emoji = {}
 
-def label(x):
-    """Title with the ● replaced by the colored emoji of the session (unknown colors keep the ●)."""
+
+def has_color_emoji(platform=None, run=None):
+    """Can the menu show the colored emoji dots? Windows (Segoe UI Emoji) and macOS: yes. Linux: only if
+    fontconfig knows a font with 🟣 (U+1F7E3); without one GTK draws a box. Asked once (run= skips the cache)."""
+    if platform_key(platform) != "linux":
+        return True
+    if run is None and "linux" in _emoji:
+        return _emoji["linux"]
+    try:
+        out = (run or subprocess.run)(["fc-list", ":charset=1f7e3", "family"],
+                                      capture_output=True, text=True, timeout=5).stdout
+        found = bool(out.strip())
+    except (OSError, subprocess.SubprocessError):
+        found = False
+    if run is None:
+        _emoji["linux"] = found
+    return found
+
+
+def label(x, emoji=None):
+    """Title with the ● replaced by the colored emoji of the session (unknown colors keep the ●).
+    Without a color emoji font, no dot at all: GTK menus cannot color text."""
     t = x["title"]
+    if not x["color"]:
+        return t
+    if not (has_color_emoji() if emoji is None else emoji):
+        return t.replace(menu.DOT + " ", "", 1)
     return t.replace(menu.DOT, EMOJI[x["color"]], 1) if x["color"] in EMOJI else t
 
 
-def render(items):
-    return menu.render(items, label)
+def render(items, emoji=None):
+    emoji = has_color_emoji() if emoji is None else emoji
+    return menu.render(items, lambda x: label(x, emoji))
 
 
 def tooltip(state):
-    return NAME + title_for(state)[1]
+    """GTK trays show no text next to the icon: name, state, ports and pending approvals go here."""
+    if state is None:
+        return f"{NAME} · state unreadable"
+    parts = [NAME]
+    if state.get("exposed"):
+        parts.append("EXPOSED: a browser listens outside 127.0.0.1")
+    if state.get("paused"):
+        parts.append("PAUSED")
+    ports = [str(i["port"]) for i in state.get("instances", [])] + \
+        [o["addr"].rpartition(":")[2] for o in state.get("others", [])]
+    parts.append(" ".join(":" + p for p in dict.fromkeys(ports)) if ports else "no browser open")
+    n = menu.pending_count(state)
+    if n:
+        parts.append(f"{n} awaiting approval")
+    return " · ".join(parts)
 
 
-# icon per bar symbol: (fill RGB, glyph); the dimmed variants go grey
-ICONS = {"questionmark.circle": ((150, 150, 150), "?"),
-         "exclamationmark.triangle.fill": ((211, 47, 47), "!"),
-         "pause.circle.fill": ((245, 124, 0), "II"),
-         "ladybug.fill": ((46, 125, 50), ""),
-         "ladybug": ((150, 150, 150), "")}
+# --- icon: the ladybug (like the SF symbol on macOS), drawn with Pillow
+
+GREY = (150, 150, 150)
+RED = (211, 47, 47)
+ORANGE = (245, 124, 0)
+YELLOW = (255, 193, 7)
+BLUE = (21, 101, 192)
 
 
-def icon_spec(state):
-    symbol, _, dimmed = title_for(state)
-    rgb, glyph = ICONS[symbol]
-    return ((150, 150, 150) if dimmed else rgb), glyph
+def icon_params(state):
+    """(body color, badge, badge color) for a state; badge: None, "?", "pause", "warning" or the number
+    of open browsers. Gray bug = nothing open; red bug = browsers open; pause and warning badges win."""
+    if state is None:
+        return GREY, "?", GREY
+    n = len(state.get("instances", [])) + len(state.get("others", []))
+    body = RED if n else GREY
+    if state.get("exposed"):
+        return RED, "warning", YELLOW
+    if state.get("paused"):
+        return body, "pause", ORANGE
+    if n:
+        return body, n, BLUE
+    return GREY, None, None
+
+
+def _font(px):
+    from PIL import ImageFont
+    for name in ("DejaVuSans-Bold.ttf", "arialbd.ttf", "Arial Bold.ttf"):
+        try:
+            return ImageFont.truetype(name, px)
+        except OSError:
+            continue
+    try:
+        return ImageFont.load_default(size=px)
+    except TypeError:   # Pillow < 10.1
+        return ImageFont.load_default()
+
+
+def _text(d, cx, cy, text, px, fill):
+    f = _font(px)
+    b = d.textbbox((0, 0), text, font=f)
+    d.text((cx - (b[0] + b[2]) / 2, cy - (b[1] + b[3]) / 2), text, font=f, fill=fill)
 
 
 def icon_image(state, size=64):
+    """Rendered 4x larger and scaled down (smooth edges at tray sizes)."""
     from PIL import Image, ImageDraw
-    rgb, glyph = icon_spec(state)
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    body, badge, badge_rgb = icon_params(state)
+    S = 256
+    img = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    d.ellipse((4, 4, size - 4, size - 4), fill=rgb + (255,))
-    if glyph:
-        box = d.textbbox((0, 0), glyph)
-        w, h = box[2] - box[0], box[3] - box[1]
-        d.text(((size - w) / 2 - box[0], (size - h) / 2 - box[1]), glyph, fill=(255, 255, 255, 255))
-    return img
+    dark = (30, 30, 30, 255) if body != GREY else (85, 85, 85, 255)
+    # antennae, head, shell, middle line and spots
+    d.line((104, 52, 78, 14), fill=dark, width=10)
+    d.line((152, 52, 178, 14), fill=dark, width=10)
+    d.ellipse((88, 34, 168, 104), fill=dark)
+    d.ellipse((36, 70, 220, 246), fill=body + (255,), outline=dark, width=8)
+    d.line((128, 80, 128, 244), fill=dark, width=8)
+    for x, y, r in ((84, 128, 17), (172, 128, 17), (78, 184, 15), (178, 184, 15), (108, 222, 11), (148, 222, 11)):
+        d.ellipse((x - r, y - r, x + r, y + r), fill=dark)
+    if badge is not None:
+        cx, cy, r = 186, 186, 64
+        if badge == "warning":
+            d.polygon([(cx, cy - r - 6), (cx + r + 6, cy + r - 4), (cx - r - 6, cy + r - 4)],
+                      fill=badge_rgb + (255,), outline=(255, 255, 255, 255), width=8)
+            d.rectangle((cx - 9, cy - 30, cx + 9, cy + 22), fill=(0, 0, 0, 255))
+            d.ellipse((cx - 10, cy + 32, cx + 10, cy + 52), fill=(0, 0, 0, 255))
+        else:
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=badge_rgb + (255,), outline=(255, 255, 255, 255), width=8)
+            if badge == "pause":
+                d.rectangle((cx - 26, cy - 30, cx - 8, cy + 30), fill=(255, 255, 255, 255))
+                d.rectangle((cx + 8, cy - 30, cx + 26, cy + 30), fill=(255, 255, 255, 255))
+            else:
+                t = "9+" if isinstance(badge, int) and badge > 9 else str(badge)
+                _text(d, cx, cy, t, 84 if len(t) == 1 else 64, (255, 255, 255, 255))
+    return img.resize((size, size), Image.LANCZOS)
 
 
 def open_file(path, platform=None):

@@ -56,11 +56,20 @@ On any tool error or timeout that is not one of the three above, run `browser-ha
   - `WARN` → informational; does not block.
 - Exits with 1 if there is any `FAIL`, with 0 otherwise.
 - If everything is `OK` and the tool kept failing, tell the user the error and the `doctor` output.
-- Logs: `browser-handler log`; if the instance did not start, `~/.local/state/browser-handler/<instance>.mcp-serve.log` (it also notes there if the agent was not identified and the default instance was used).
+- Logs: `browser-handler log`; if the instance did not start, `<state>/<instance>.mcp-serve.log` (it also notes there if the agent was not identified and the default instance was used). `<state>` is in the table of section 5.
 
 ## 5. Maintenance: symptom → action → expected
 
 Use this before improvising. Actions marked *(user)* are the user's: explain and wait.
+
+Paths per OS (`BROWSER_HANDLER_STATE_DIR` / `BROWSER_HANDLER_DATA_DIR` override them):
+
+| | macOS | Linux | Windows |
+|---|---|---|---|
+| `<state>` (logs, whitelist, ports, actions) | `~/.local/state/browser-handler` | `$XDG_STATE_HOME/browser-handler` or `~/.local/state/browser-handler` | `%LOCALAPPDATA%\browser-handler\state` |
+| `<data>` (profiles) | `~/.local/share/browser-handler` | `$XDG_DATA_HOME/browser-handler` or `~/.local/share/browser-handler` | `%LOCALAPPDATA%\browser-handler\data` |
+| Icon at login | LaunchAgent `io.github.mvisca.browser-handler-menubar` | `~/.config/autostart/browser-handler-tray.desktop` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
+| Reinstall / update | `install.sh` | `install.sh` | `browser-handler setup` |
 
 | Symptom | Action | Expected |
 |---|---|---|
@@ -73,15 +82,16 @@ Use this before improvising. Actions marked *(user)* are the user's: explain and
 | "no ports left for session" | `browser-handler ports` to see who holds them; ask the user to close idle sessions or free a port (`ports rm` is *(user)*) | `doctor` shows a port assigned |
 | Icon shows `?` and does not recover within ~10 s | `browser-handler status --json`: it must print valid JSON in a couple of seconds | If it fails or is slow, report its output and timing to the user (it is a bug) |
 | Icon menu missing or frozen | `doctor` (last line checks the icon); if stopped, follow its action | `OK icon running` |
+| Linux: no icon, `menubar.log` says no tray / bare X backend | Tell the user what the log says is needed (a tray in the desktop, PyGObject visible to the venv); the icon is optional | Everything else works without it |
 | Session tab shows `pid N` instead of the session name, or no color | Harmless: the instance belongs to a process that is not a Claude Code session (e.g. opened before an update) or the session has no `/color` | A new session (or `/mcp` after stopping the instance) gets name and color |
-| Changes to browser-handler do not show up | Running proxies keep the code they started with; the icon is relaunched by `install.sh` | New instances use the new code |
+| Changes to browser-handler do not show up | Running proxies keep the code they started with; the icon is relaunched by `install.sh` / `browser-handler setup` *(user)* | New instances use the new code |
 | Profiles use a lot of disk | Icon › More › Clean profiles, or `browser-handler clean <name>` *(user)* | Size drops in the icon |
 
 Handled automatically (no action): instances whose session died are collected by `status`, `start` and `mcp-serve`; logs of stopped instances are deleted after 3 days; after the last session closes, all instances stop and their profiles are deleted.
 
 ## 6. Limits (non-negotiable)
 
-- Never bypass the proxy: do not edit `~/.local/state/browser-handler/*` (paused, whitelist, ports, instances), do not kill the proxy or the browser with `kill`, do not launch browsers with `--remote-debugging-port`, do not speak CDP directly, do not use osascript on the dialog.
+- Never bypass the proxy: do not edit `<state>/*` (paused, whitelist, ports, instances), do not kill the proxy or the browser with `kill`, do not launch browsers with `--remote-debugging-port`, do not speak CDP directly, do not use osascript on the dialog.
 - `resume`, `whitelist`, `clean`, `ports` and `mcp` only at the user's request (they are `ask`).
-- `doctor` is read-only: it does not start, stop or delete anything. It can be used whenever needed. It is not in the `allow` permissions of `install.sh`, so Claude Code may ask the user to approve it.
+- `doctor` is read-only: it does not start, stop or delete anything. It can be used whenever needed. It is not in the `allow` permissions that `browser-handler setup` adds, so Claude Code may ask the user to approve it.
 - To act on the user's real accounts use Claude in Chrome, not this (see the repo's `BACKENDS.md`).

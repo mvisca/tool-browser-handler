@@ -1,5 +1,8 @@
 import json
+import os
+import shutil
 import subprocess
+import sys
 import time
 
 import psutil
@@ -155,6 +158,14 @@ def test_instancia_invalida(cli):
 
 def test_sin_npx(cli):
     (cli.home.parent / "bin" / "npx").unlink()
+    # The system dirs of PATH may have a real npx (/usr/bin/npx on Linux): leave out any dir that has one,
+    # keeping a python3 for the launcher's shebang (it lives next to npx there)
+    py = cli.tmp / "py"
+    py.mkdir()
+    if os.name != "nt":
+        (py / "python3").symlink_to(sys.executable)
+    cli.env["PATH"] = os.pathsep.join([str(py)] + [d for d in cli.env["PATH"].split(os.pathsep)
+                                      if not (shutil.which("npx", path=d) or shutil.which("npx.cmd", path=d))])
     r = cli.run("mcp-serve")
     assert r.returncode != 0
     assert r.stdout == ""

@@ -103,6 +103,7 @@ def mkhost(tmp_path, home, settings):
         e = {"BROWSER_HANDLER_CLAUDE_SETTINGS": str(settings), "PATH": "", "BROWSER_HANDLER_INSTALLED": "chrome",
              "BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state")}
         e.update(env or {})
+        kw.setdefault("gi_ok", lambda: True)
         h = S.Host(platform=platform, home=str(home), env=e, run=run, source=FakeSource(procs),
                    kill=killed.append, spawn=spawned.append, sleep=lambda s: None,
                    which=lambda c: "/fake/" + c, **kw)
@@ -294,6 +295,19 @@ def test_faltan_npx_y_navegador_avisa_sin_comandos_de_instalacion(mkhost, capsys
     assert "needs a Chromium-based browser (Chrome, Brave or Chromium)" in err
     for word in ("apt", "brew", "winget", "install "):
         assert word not in err
+
+
+def test_linux_sin_gi_avisa_que_hace_falta(mkhost, capsys):
+    """The venv cannot see the system's PyGObject: warns (what is needed, not how) and installs anyway."""
+    assert S.setup([], mkhost("linux", gi_ok=lambda: False)) == 0
+    err = capsys.readouterr().err
+    assert "the tray icon needs PyGObject (gi" in err and "system site-packages" in err
+    for word in ("apt", "dnf", "pip ", "install "):
+        assert word not in err
+    assert S.setup([], mkhost("linux")) == 0
+    assert "PyGObject" not in capsys.readouterr().err
+    assert S.setup([], mkhost("darwin", gi_ok=lambda: False)) == 0   # only Linux needs gi
+    assert "PyGObject" not in capsys.readouterr().err
 
 
 def test_migra_browser_dev(home, mkhost):
