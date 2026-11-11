@@ -1,0 +1,71 @@
+"""Human control: pause, resume, whitelist and the actions log."""
+import json
+import os
+
+from ..gate import Whitelist
+from .common import METHOD_RE, die, load_config, matches, say
+
+
+def pause(args):
+    cfg = load_config()
+    os.makedirs(cfg.state_dir, exist_ok=True)
+    open(cfg.paused, "a").close()
+    say("PAUSED: the proxy rejects every command (browser-handler resume to continue)")
+    return 0
+
+
+def resume(args):
+    cfg = load_config()
+    try:
+        os.remove(cfg.paused)
+    except FileNotFoundError:
+        pass
+    say("resumed")
+    return 0
+
+
+def whitelist(args):
+    cfg = load_config()
+    action = args[0] if args and args[0] else "list"
+    m = args[1] if len(args) > 1 else ""
+    seed = os.path.join(cfg.repo, "share", "whitelist.seed")
+    if action == "list":
+        for x in Whitelist(cfg.whitelist, seed).list():
+            print(x)
+    elif action in ("add", "rm"):
+        if not matches(METHOD_RE, m):
+            die(f"invalid method: '{m}' (format Domain.method, wildcard * only at the end)")
+        wl = Whitelist(cfg.whitelist, seed)
+        if action == "add":
+            try:
+                added = wl.add(m)
+            except ValueError as e:
+                die(str(e))
+            print(f"{m} added" if added else f"{m} already present")
+        else:
+            if not wl.remove(m):
+                die(f"{m} is not in the whitelist")
+            print(f"{m} removed")
+    else:
+        die("usage: browser-handler whitelist [list|add <method>|rm <method>]")
+    return 0
+
+
+def actions(args):
+    cfg = load_config()
+    n = args[0] if args and args[0] else "20"
+    if not (n.isascii() and n.isdigit()):
+        die("usage: browser-handler actions [n]")
+    if not os.path.isfile(cfg.actions):
+        say("no actions yet")
+        return 0
+    with open(cfg.actions, errors="replace") as f:
+        lines = f.read().splitlines()
+    for line in lines[-int(n):] if int(n) > 0 else []:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            print(e.get("ts", "?"), e.get("instance", "?"), e.get("decision", "?"), e.get("method", "?"))
+    return 0
