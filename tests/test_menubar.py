@@ -1,25 +1,33 @@
-"""Pure logic of the icon (title_for, menu_model): the module is loaded without PyObjC."""
-import importlib.machinery
-import importlib.util
+"""Pure model of the icon (browser_handler.menu) and what both frontends make of it: loaded without PyObjC or pystray."""
+import importlib
 import sys
 
 import pytest
 
-from conftest import REPO
+
+@pytest.fixture
+def mb(state_dir):
+    from browser_handler import menu
+    return menu
 
 
 @pytest.fixture
-def mb(monkeypatch, state_dir):
-    # No AppKit: PyObjC imports fail and the module loads only the pure logic
+def appkit(monkeypatch):
+    # No AppKit: PyObjC imports fail and the frontend loads only its pure part
     for m in ("objc", "AppKit", "Foundation"):
         monkeypatch.setitem(sys.modules, m, None)
-    path = str(REPO / "bin" / "browser-handler-menubar")
-    loader = importlib.machinery.SourceFileLoader("bh_menubar", path)
-    spec = importlib.util.spec_from_loader("bh_menubar", loader)
-    mod = importlib.util.module_from_spec(spec)
-    loader.exec_module(mod)
+    monkeypatch.delitem(sys.modules, "browser_handler.tray_appkit", raising=False)
+    mod = importlib.import_module("browser_handler.tray_appkit")
     assert not hasattr(mod, "Bar")
-    return mod
+    yield mod
+    sys.modules.pop("browser_handler.tray_appkit", None)
+
+
+@pytest.fixture
+def pyst(monkeypatch):
+    monkeypatch.setitem(sys.modules, "pystray", None)   # the pure part never imports pystray
+    from browser_handler import tray_pystray
+    return tray_pystray
 
 
 def inst(name, port, tabs=1, pending=()):
@@ -230,3 +238,142 @@ def test_menu_nombre_de_sesion(mb):
                                         "name": "Browser-handler"}])
     t = titles(mb.menu_model(s))
     assert t[0] == "Browser-handler · proj · :9226 · 1 tab"
+
+
+# --- frontends
+
+SAMPLE = dict(paused=False, instances=[dict(inst("brave.s42", 9226, pending=["Page.navigate"]),
+                                            pages=[{"id": "P1", "title": "Inicio", "url": "http://x/"}]),
+                                       inst("chrome", 9222)],
+              sessions=[{"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": "green"}],
+              profiles=[{"name": "chrome", "kb": 2048}],
+              others=[{"pid": 7, "addr": "0.0.0.0:9229", "name": "Brave Browser", "exposed": True}])
+
+
+def strip_titles(nodes):
+    return [n if n == "-" else n[1:4] + (strip_titles(n[4]) if n[4] else None, n[5]) for n in nodes]
+
+
+def all_titles(nodes):
+    out = []
+    for n in nodes:
+        if n != "-":
+            out.append(n[0])
+            out += all_titles(n[4] or [])
+    return out
+
+
+@pytest.mark.parametrize("busy", [False, True])
+@pytest.mark.parametrize("s", [None, {}, SAMPLE, dict(SAMPLE, paused=True)])
+def test_frontends_mismo_modelo(mb, appkit, pyst, s, busy):
+    """Both frontends render the same model: same tree, actions, args and enabled; only the dot differs."""
+    model = mb.menu_model(None if s is None else state(**s), busy)
+    a, p = appkit.render(model), pyst.render(model)
+    assert strip_titles(a) == strip_titles(p)
+    assert [t.replace("🟢", "●") for t in all_titles(p)] == all_titles(a)
+    assert appkit.menu_model is pyst.menu_model is mb.menu_model
+
+
+def test_pystray_punto_de_color(mb, appkit, pyst):
+    model = mb.menu_model(state(**SAMPLE))
+    assert pyst.render(model)[0][0] == "🟢 api · proj · :9226 · 1 tab · 1 pending"
+    assert appkit.render(model)[0][0] == "● api · proj · :9226 · 1 tab · 1 pending"
+    assert pyst.label(mb.item("● x", color="magenta")) == "● x"
+    assert {pyst.label(mb.item("● x", color=c))[0] for c in ("red", "orange", "yellow", "green", "blue", "purple")} \
+        == set("🔴🟠🟡🟢🔵🟣")
+
+
+def test_pystray_tooltip_e_icono(pyst):
+    assert pyst.tooltip(None) == "browser-handler"
+    assert pyst.tooltip(state(instances=[inst("chrome", 9222)])) == "browser-handler :9222"
+    assert pyst.icon_spec(None) == ((150, 150, 150), "?")
+    assert pyst.icon_spec(state()) == ((150, 150, 150), "")
+    assert pyst.icon_spec(state(paused=True))[1] == "II"
+    assert pyst.icon_spec(state(exposed=True)) == ((211, 47, 47), "!")
+    assert pyst.icon_image(state(exposed=True)).size == (64, 64)
+
+
+def test_pystray_sin_bandeja(pyst):
+    env = {"DISPLAY": ":1"}
+    assert "graphical session" in pyst.tray_missing({}, "appindicator", True)
+    assert "no tray backend" in pyst.tray_missing(env, None, None)
+    assert "bare X backend" in pyst.tray_missing(env, "xorg", True)
+    assert "no system tray" in pyst.tray_missing({"WAYLAND_DISPLAY": "wayland-0"}, "appindicator", False)
+    assert pyst.tray_missing(env, "gtk", True) is None
+    assert pyst.tray_missing(env, "appindicator", None) is None
+    # what is missing, never how to install it
+    for why in (pyst.tray_missing({}, None, None), pyst.tray_missing(env, None, None),
+                pyst.tray_missing(env, "xorg", None), pyst.tray_missing(env, "gtk", False)):
+        assert not any(w in why for w in ("apt", "dnf", "pip", "install"))
+
+
+def test_pystray_traer_ventana(pyst):
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        return type("R", (), {"stdout": "0x01 0 999 host Other\n0x02 0 200 host Brave\n"})()
+
+    pyst.raise_window(200, "linux", which=lambda c: c == "xdotool", run=run)
+    assert calls == [["xdotool", "search", "--onlyvisible", "--pid", "200", "windowactivate"]]
+    calls.clear()
+    pyst.raise_window(200, "linux", which=lambda c: c == "wmctrl", run=run)
+    assert calls == [["wmctrl", "-lp"], ["wmctrl", "-ia", "0x02"]]
+    calls.clear()
+    pyst.raise_window(None, "linux", which=lambda c: True, run=run)
+    pyst.raise_window(200, "linux", which=lambda c: False, run=run)
+    assert calls == []
+
+
+def test_tray_elige_frontend():
+    from browser_handler import tray
+    assert tray.frontend("darwin", {}) == "appkit"
+    assert tray.frontend("darwin", {"BROWSER_HANDLER_TRAY": "pystray"}) == "pystray"
+    assert tray.frontend("linux", {}) == "pystray"
+    assert tray.frontend("win32", {}) == "pystray"
+
+
+def test_cli_args(mb):
+    assert mb.cli_args("start:", "brave") == ["start", "brave"]
+    assert mb.cli_args("stop:", "chrome.s42") == ["stop", "chrome.s42"]
+    assert mb.cli_args("use:", "chrome") == ["use", "chrome"]
+    assert mb.cli_args("pause:", None) == ["pause"] and mb.cli_args("resume:", None) == ["resume"]
+    assert mb.cli_args("clean:", None) == ["clean"] and mb.cli_args("clean:", "chrome") == ["clean", "chrome"]
+    assert mb.cli_args("focus:", (1, "P", 2)) is None and mb.cli_args("quit:", None) is None
+
+
+def test_poller_tolera_fallos(mb):
+    p, s = mb.Poller(), state()
+    assert p.update(s) and not p.update(dict(s))
+    assert not p.update(None) and not p.update(None) and p.state == s
+    assert p.update(None) and p.state is None          # FAILS_MAX-th failure shows "?"
+    assert mb.Poller().update(None) is False            # no state yet: nothing to change
+
+
+def test_cli_del_repo(mb):
+    assert mb.cli_cmd() == [str(mb.REPO / "bin" / "browser-handler")]
+
+
+def test_pystray_prueba_backends(pyst):
+    """AppIndicator missing makes pystray fail with ValueError: on Linux gtk and then xorg are tried."""
+    seen = []
+
+    def importer(fail_until):
+        def imp():
+            seen.append(env.get("PYSTRAY_BACKEND"))
+            if env.get("PYSTRAY_BACKEND") != fail_until:
+                raise ValueError("Namespace AppIndicator3 not available")
+            return "pystray"
+        return imp
+
+    env = {}
+    assert pyst.load_pystray(True, env, importer("gtk")) == "pystray" and seen == [None, "gtk"]
+    seen.clear()
+    env = {}
+    assert pyst.load_pystray(True, env, importer("nope")) is None and seen == [None, "gtk", "xorg"]
+    seen.clear()
+    env = {"PYSTRAY_BACKEND": "appindicator"}   # chosen by the user: not overridden
+    assert pyst.load_pystray(True, env, importer("gtk")) is None and seen == ["appindicator"]
+    seen.clear()
+    env = {}
+    assert pyst.load_pystray(False, env, importer("gtk")) is None and seen == [None]
