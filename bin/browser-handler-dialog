@@ -1,54 +1,11 @@
-"""Native N/Y/A dialog with keyboard shortcuts (PyObjC). Used by browser-handler-approve.
-
-Usage: browser-handler-dialog <title> <text> <seconds>
-Prints N, Y or A. Keys: n, y, a (also Escape → N). On timeout: N.
-"""
+#!/usr/bin/env python3
+# Native macOS N/Y/A dialog (PyObjC): browser-handler-dialog <headline> <body> <seconds> → N/Y/A.
+# Keys n, y, a (Escape → N); timeout → N. Exits 1 without output on error. See browser_handler.osl.dialog.
+import os
 import sys
 
-from AppKit import (NSAlert, NSApplication, NSApplicationActivationPolicyAccessory, NSEvent,
-                    NSKeyDownMask, NSModalPanelRunLoopMode, NSRunLoop, NSTimer)
-from Foundation import NSObject
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "lib"))
 
-BUTTONS = ("N — deny", "Y — this time", "A — always")
-KEYS = {"n": 1000, "\x1b": 1000, "y": 1001, "a": 1002}  # runModal codes per button
+from browser_handler.osl.dialog import appkit_main  # noqa: E402
 
-
-class Abort(NSObject):
-    def fire_(self, _):
-        NSApplication.sharedApplication().abortModal()
-
-
-def main():
-    title, text, secs = sys.argv[1], sys.argv[2], float(sys.argv[3])
-    app = NSApplication.sharedApplication()
-    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
-    alert = NSAlert.alloc().init()
-    alert.setMessageText_(title)
-    alert.setInformativeText_(text)
-    alert.setAlertStyle_(1)  # warning
-    for label in BUTTONS:
-        alert.addButtonWithTitle_(label).setKeyEquivalent_("")  # no default Enter: only n/y/a/Escape or click
-
-    def on_key(event):
-        code = KEYS.get((event.charactersIgnoringModifiers() or "").lower())
-        if code is None:
-            return event
-        app.stopModalWithCode_(code)
-        return None
-
-    monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(NSKeyDownMask, on_key)
-    alert.window().setLevel_(3)  # above normal windows
-    target = Abort.alloc().init()
-    timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(secs, target, "fire:", None, False)
-    NSRunLoop.currentRunLoop().addTimer_forMode_(timer, NSModalPanelRunLoopMode)
-    app.activateIgnoringOtherApps_(True)
-    r = alert.runModal()
-    NSEvent.removeMonitor_(monitor)
-    print({1000: "N", 1001: "Y", 1002: "A"}.get(r, "N"))
-
-
-if __name__ == "__main__":
-    try:
-        main()
-    except Exception:
-        sys.exit(1)  # no output: the approver uses the AppleScript dialog
+sys.exit(appkit_main())

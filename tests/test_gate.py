@@ -1,14 +1,17 @@
 import asyncio
 import json
 import os
+import sys
+import time
 
+import psutil
 import pytest
 
 from conftest import REPO, TESTS
 from browser_handler.gate import ActionLog, Gate, Whitelist
 
 SEED = REPO / "share" / "whitelist.seed"
-APPROVER = [str(TESTS / "fake_approver")]
+APPROVER = [sys.executable, str(TESTS / "fake_approver")]
 
 
 @pytest.fixture
@@ -257,6 +260,21 @@ async def test_gate_timeout(wl, log, state_dir, approver_log, monkeypatch):
     e = log_lines(state_dir)[-1]
     assert e["decision"] == "timeout" and e["ms"] >= 900
     assert g.pending == []
+
+
+async def test_gate_timeout_mata_el_arbol_del_approver(wl, log, state_dir, approver_log, tmp_path, monkeypatch):
+    child = tmp_path / "child.pid"
+    monkeypatch.setenv("FAKE_ANSWER", "hang")
+    monkeypatch.setenv("FAKE_APPROVER_CHILD", str(child))
+    g = make_gate(wl, log, state_dir, timeout=1)
+    assert await g.check(1, "Page.navigate", {}) == "no answer from the human (timeout)"
+    pid = int(child.read_text())
+    for _ in range(50):
+        if not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE:
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the approver's child survived")
 
 
 async def test_gate_pausa(wl, log, state_dir, approver_log):

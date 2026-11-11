@@ -1,216 +1,25 @@
-#!/bin/bash
-# OS dialog to approve a CDP command. Usage:
-#   browser-handler-approve <instance> <method> <params-summary>
-# Prints a letter on stdout and exits 0: N (deny), Y (this time), A (always). On any error: N.
-# Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earlier, minimum 5),
-#   BROWSER_HANDLER_APPROVE_DRYRUN=1 (no dialog: AppleScript to stderr and the letter from
-#   BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER, default N).
-set -euo pipefail
-trap 'echo N; exit 0' ERR
+#!/usr/bin/env python3
+# Approval dialog launcher: browser-handler-approve <instance> <method> <params-summary> → N/Y/A on
+# stdout (see browser_handler.approve). Re-executed under the repo's .venv when it exists.
+import os
+import sys
 
-[ $# -ge 2 ] || { echo N; exit 0; }
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+VENV = os.path.join(REPO, ".venv")
+VENV_PY = os.path.join(VENV, "Scripts", "python.exe") if os.name == "nt" else os.path.join(VENV, "bin", "python")
+if (os.path.exists(VENV_PY) and os.path.realpath(sys.prefix) != os.path.realpath(VENV)
+        and not os.environ.get("BROWSER_HANDLER_PY_REEXEC")):
+    os.environ["BROWSER_HANDLER_PY_REEXEC"] = "1"
+    try:
+        os.execv(VENV_PY, [VENV_PY, os.path.realpath(__file__), *sys.argv[1:]])
+    except OSError:
+        pass
+os.environ.pop("BROWSER_HANDLER_PY_REEXEC", None)
+sys.path.insert(0, os.path.join(REPO, "lib"))
 
-# Readable dialog text: what the command does, risk and parameters (the summary arrives as truncated JSON).
-describe() {
-  /usr/bin/python3 - "$@" <<'PY2' 2>/dev/null || printf '%s\n\n%s\n%s' "$1" "$2" "${3:-}"
-import json, sys
-inst, method, raw = sys.argv[1], sys.argv[2], (sys.argv[3] if len(sys.argv) > 3 else "")
-dom, _, name = method.partition(".")
 try:
-    p = json.loads(raw) if raw else {}
-except ValueError:
-    p = None
-g = (p or {}).get
-B, M, A = "low", "medium", "HIGH"
-PERM_NAMES = {
-    "videoCapture": "camera",
-    "camera": "camera",
-    "audioCapture": "microphone",
-    "microphone": "microphone",
-    "geolocation": "location (GPS)",
-    "notifications": "notifications",
-    "clipboardReadWrite": "read and write clipboard",
-    "clipboard-read": "read clipboard",
-    "clipboardSanitizedWrite": "write clipboard",
-    "clipboard-write": "write clipboard",
-    "displayCapture": "screen capture",
-    "display-capture": "screen capture",
-    "midi": "MIDI devices",
-    "midiSysex": "MIDI devices (SysEx)",
-    "sensors": "device sensors",
-    "accelerometer": "accelerometer",
-    "gyroscope": "gyroscope",
-    "magnetometer": "magnetometer",
-    "ambient-light-sensor": "light sensor",
-    "backgroundSync": "background sync",
-    "background-sync": "background sync",
-    "periodicBackgroundSync": "periodic background sync",
-    "backgroundFetch": "background fetch",
-    "idleDetection": "idle detection",
-    "idle-detection": "idle detection",
-    "wakeLockScreen": "keep screen awake",
-    "wakeLockSystem": "keep system awake",
-    "screen-wake-lock": "keep screen awake",
-    "storageAccess": "cross-site cookie access",
-    "topLevelStorageAccess": "cross-site cookie access",
-    "storage-access": "cross-site cookie access",
-    "durableStorage": "persistent storage",
-    "persistent-storage": "persistent storage",
-    "localFonts": "local system fonts",
-    "local-fonts": "local system fonts",
-    "windowManagement": "window and screen management",
-    "window-placement": "window and screen management",
-    "paymentHandler": "payments",
-    "protectedMediaIdentifier": "protected content (DRM)",
-    "ProtectedMediaIdentifier": "protected content (DRM)",
-    "capturedSurfaceControl": "control of captured window/tab",
-    "speakerSelection": "speaker selection",
-    "speaker-selection": "speaker selection",
-    "keyboardLock": "keyboard lock",
-    "pointerLock": "pointer lock",
-    "handTracking": "hand tracking (VR/AR)",
-    "vr": "virtual reality (VR)",
-    "ar": "augmented reality (AR)",
-    "localNetworkAccess": "local network access",
-    "webPrinting": "direct printing",
-    "smartCard": "smart card",
-}
-SETTING_VERBS = {
-    "granted": "Grant",
-    "denied": "Deny",
-    "prompt": "Reset (ask)",
-}
-
-
-def fmt_perm(item):
-    raw_name = (item.get("name") if isinstance(item, dict) else item) or "?"
-    raw_name = str(raw_name)
-    es = PERM_NAMES.get(raw_name)
-    return f"{es} ({raw_name})" if es and es != raw_name else raw_name
-
-
-def describe_permissions():
-    origin = f" on {g('origin')}" if g("origin") else ""
-    if method == "Browser.grantPermissions":
-        perms = g("permissions")
-        items = [fmt_perm(x) for x in perms] if isinstance(perms, list) and perms else []
-        lista = ", ".join(items) if items else "unspecified"
-        return f"Grant permission for: {lista}{origin}"
-    if method == "Browser.setPermission":
-        perm = fmt_perm(g("permission") or "?")
-        verb = SETTING_VERBS.get(str(g("setting") or "granted"), f"Set ({g('setting')})")
-        return f"{verb} permission for: {perm}{origin}"
-    return f"Reset browser permissions{origin}"
-
-
-files = g("files") if isinstance(g("files"), list) else []
-files_str = ", ".join(str(f) for f in files[:3]) + ("…" if len(files) > 3 else "")
-dl_extra = " → ".join(str(x) for x in (g("behavior"), g("downloadPath")) if x)
-geo_extra = f" ({g('latitude')}, {g('longitude')})" if g("latitude") is not None and g("longitude") is not None else ""
-
-# Method → (what it does, risk). Short sentences, in plain language.
-KNOWN = {
-    "Page.navigate": (f"Open {g('url', 'an address')}", M),
-    "Page.reload": ("Reload the page", M),
-    "Page.createIsolatedWorld": ("Prepare an isolated world to run code", M),
-    "Page.addScriptToEvaluateOnNewDocument": ("Inject code into every page that opens", A),
-    "Page.captureScreenshot": ("Take a screenshot", B),
-    "Page.getResourceTree": ("Read the page's resource list", B),
-    "Runtime.evaluate": ("Run code in the page", A),
-    "Runtime.callFunctionOn": ("Run code in the page", A),
-    "Runtime.addBinding": ("Let the page notify the model", B),
-    "Runtime.getIsolateId": ("Read an internal identifier", B),
-    "Input.dispatchMouseEvent": (f"Use the mouse ({g('type', '?')})", M),
-    "Input.dispatchKeyEvent": (f"Press a key ({g('key') or g('text') or '?'})", M),
-    "Input.insertText": (f'Type "{g("text", "")}"', M),
-    "Target.createTarget": ("Open a new tab", B),
-    "Target.closeTarget": ("Close a tab", M),
-    "Target.getDevToolsTarget": ("Read tab information", B),
-    "Storage.getStorageKey": ("Read the site's storage key", B),
-    "Network.setAttachDebugStack": ("Record where each request comes from", B),
-    "Log.startViolationsReport": ("Report bad practices in the console", B),
-    "Autofill.setAddresses": ("Load test addresses for autofill", B),
-    "DOM.resolveNode": ("Locate an element on the page", B),
-    "Accessibility.queryAXTree": ("Find elements via accessibility", B),
-    "Browser.grantPermissions": (describe_permissions(), A),
-    "Browser.setPermission": (describe_permissions(), A),
-    "Browser.resetPermissions": (describe_permissions(), M),
-    "Browser.setDownloadBehavior": (f"Configure file downloads{f' ({dl_extra})' if dl_extra else ''}", A),
-    "Page.setDownloadBehavior": (f"Configure file downloads{f' ({dl_extra})' if dl_extra else ''}", A),
-    "Page.handleFileChooser": ("Select local files from disk", A),
-    "DOM.setFileInputFiles": (f"Upload local files: {files_str}" if files_str else "Upload local files to the page", A),
-    "Emulation.setGeolocationOverride": (f"Simulate GPS location{geo_extra}", A),
-    "Security.setIgnoreCertificateErrors": ("Ignore TLS/HTTPS certificate errors", A),
-    "Security.setOverrideCertificateErrors": ("Intercept TLS/HTTPS certificate errors", A),
-    "Security.handleCertificateError": ("Accept or reject an invalid TLS certificate", A),
-    "Network.getCookies": ("Read session cookies", A),
-    "Network.getAllCookies": ("Read all browser cookies", A),
-}
-if method in KNOWN:
-    what, risk = KNOWN[method]
-elif dom in ("DeviceAccess", "BluetoothEmulation", "WebAuthn", "FedCm"):
-    what, risk = (f"Access devices or credentials ({dom})", A)
-elif dom == "Fetch" and name != "disable":
-    what, risk = ("Intercept or modify network traffic", A)
-elif dom in ("Storage", "DOMStorage", "IndexedDB") or "Cookie" in name or method.startswith(("Network.clear", "Network.delete")):
-    what, risk = ("Read, modify or delete site cookies/data", A)
-elif name in ("enable", "disable"):
-    what, risk = (f"{'Enable' if name == 'enable' else 'Disable'} {dom} monitoring", B)
-elif dom == "Debugger" and name.startswith("set"):
-    what, risk = ("Adjust the debugger", B)
-elif name.startswith(("get", "query", "describe", "resolve")):
-    what, risk = ("Read information", B)
-elif dom == "Emulation":
-    what, risk = ("Simulate another device, network or location", B)
-elif method.startswith("Network.set"):
-    what, risk = ("Change how the network behaves", M)
-else:
-    what, risk = (f"Uncatalogued {dom} action", "?")
-out = [what, f"Risk {risk} · {inst}"]
-# Only meaningful parameters are shown (code, text, coordinates…), never "{}".
-if p is None:
-    out.append(raw[:120])
-elif p and method not in ("Page.navigate",):
-    for k, v in list(p.items())[:3]:
-        v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-        out.append(f"{k}: {v[:60]}{'…' if len(v) > 60 else ''}")
-out.append(method)
-print(f"{out[0]}\n{out[1]}\n\n" + "\n".join(out[2:]), end="")
-PY2
-}
-
-# Escapes backslashes and quotes for an AppleScript literal.
-esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
-
-plain="$(describe "$1" "$2" "${3:-}")"
-text="$(esc "$plain")"
-
-timeout="${BROWSER_HANDLER_APPROVE_TIMEOUT:-120}"
-case "$timeout" in ''|*[!0-9]*) timeout=120 ;; esac
-give_up=$((10#$timeout - 5))
-[ "$give_up" -ge 5 ] || give_up=5
-
-script="set r to display dialog \"$text\" with title \"browser-handler\" buttons {\"N — deny\", \"Y — this time\", \"A — always\"} default button 1 with icon caution giving up after $give_up
-if gave up of r then return \"N\"
-return text 1 of (button returned of r)"
-
-if [ "${BROWSER_HANDLER_APPROVE_DRYRUN:-}" = 1 ]; then
-  printf '%s\n' "$script" >&2
-  ans="${BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER:-N}"
-elif [ "$(uname)" = Darwin ]; then
-  afplay /System/Library/Sounds/Glass.aiff >/dev/null 2>&1 &
-  # Native dialog with n/y/a keys (the repo's PyObjC); if it fails, the AppleScript one.
-  repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-  ans="$("$repo/.venv/bin/python" "$repo/bin/browser-handler-dialog" "${plain%%$'\n'*}" "${plain#*$'\n'}" "$give_up" 2>/dev/null)" || ans=""
-  case "$ans" in N|Y|A) ;; *) ans="$(osascript -e "$script" 2>/dev/null)" || ans=N ;; esac
-else
-  # Linux: zenity. Accept = Y, Cancel/close/timeout = N, extra button = A.
-  out="$(zenity --question --title=browser-handler --text="$(printf '%s' "$plain" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g')" \
-    --ok-label="Y — this time" --cancel-label="N — deny" --extra-button="A — always" \
-    --timeout="$give_up" 2>/dev/null)" && ans=Y || ans=N
-  case "$out" in "A —"*) ans=A ;; esac
-fi
-
-case "$ans" in N|Y|A) ;; *) ans=N ;; esac
-trap - ERR
-echo "$ans"
+    from browser_handler.approve import main
+except Exception:
+    print("N")
+    sys.exit(0)
+sys.exit(main())
