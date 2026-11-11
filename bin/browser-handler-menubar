@@ -28,6 +28,7 @@ except ImportError:
 
 CLI = str(Path(__file__).resolve().parent / "browser-handler")
 POLL = 2.0
+FAILS_MAX = 3                 # lecturas de estado fallidas seguidas antes de mostrar «?»
 
 
 def state_dir():
@@ -46,7 +47,7 @@ def latest_log():
 
 def read_status():
     try:
-        out = subprocess.run([CLI, "status", "--json"], capture_output=True, text=True, timeout=5).stdout
+        out = subprocess.run([CLI, "status", "--json"], capture_output=True, text=True, timeout=10).stdout
         return json.loads(out)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
@@ -226,7 +227,7 @@ if objc is not None:
     class Bar(NSObject):
         def init(self):
             self = objc.super(Bar, self).init()
-            self.state, self.busy = None, False
+            self.state, self.busy, self.fails = None, False, 0
             self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
             self.menu = NSMenu.alloc().init()
             self.menu.setAutoenablesItems_(False)
@@ -238,6 +239,10 @@ if objc is not None:
 
         def tick_(self, _):
             state = read_status()
+            # Un fallo suelto (status lento con la Mac cargada) no pasa el icono a «?»: hacen falta FAILS_MAX
+            self.fails = 0 if state is not None else self.fails + 1
+            if state is None and self.state is not None and self.fails < FAILS_MAX:
+                return
             if state != self.state:
                 self.state = state
                 self.rebuild()
