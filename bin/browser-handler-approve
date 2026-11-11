@@ -1,16 +1,16 @@
 #!/bin/bash
-# Diálogo del SO para aprobar un comando CDP. Uso:
-#   browser-handler-approve <instancia> <metodo> <resumen-params>
-# Imprime una letra en stdout y sale 0: N (denegar), Y (esta vez), A (siempre). Ante cualquier error: N.
-# Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; el diálogo se rinde 5 s antes, mínimo 5),
-#   BROWSER_HANDLER_APPROVE_DRYRUN=1 (no abre diálogo: AppleScript a stderr y la letra de
-#   BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER, por defecto N).
+# OS dialog to approve a CDP command. Usage:
+#   browser-handler-approve <instance> <method> <params-summary>
+# Prints a letter on stdout and exits 0: N (deny), Y (this time), A (always). On any error: N.
+# Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earlier, minimum 5),
+#   BROWSER_HANDLER_APPROVE_DRYRUN=1 (no dialog: AppleScript to stderr and the letter from
+#   BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER, default N).
 set -euo pipefail
 trap 'echo N; exit 0' ERR
 
 [ $# -ge 2 ] || { echo N; exit 0; }
 
-# Texto legible del diálogo: qué hace el comando, riesgo y parámetros (el resumen llega como JSON truncado).
+# Readable dialog text: what the command does, risk and parameters (the summary arrives as truncated JSON).
 describe() {
   /usr/bin/python3 - "$@" <<'PY2' 2>/dev/null || printf '%s\n\n%s\n%s' "$1" "$2" "${3:-}"
 import json, sys
@@ -108,7 +108,7 @@ files_str = ", ".join(str(f) for f in files[:3]) + ("…" if len(files) > 3 else
 dl_extra = " → ".join(str(x) for x in (g("behavior"), g("downloadPath")) if x)
 geo_extra = f" ({g('latitude')}, {g('longitude')})" if g("latitude") is not None and g("longitude") is not None else ""
 
-# Método → (qué hace, riesgo). Frases cortas, en lenguaje llano.
+# Method → (what it does, risk). Short sentences, in plain language.
 KNOWN = {
     "Page.navigate": (f"Open {g('url', 'an address')}", M),
     "Page.reload": ("Reload the page", M),
@@ -167,7 +167,7 @@ elif method.startswith("Network.set"):
 else:
     what, risk = (f"Uncatalogued {dom} action", "?")
 out = [what, f"Risk {risk} · {inst}"]
-# Solo se muestran los parámetros que aportan (código, texto, coordenadas…), nunca "{}".
+# Only meaningful parameters are shown (code, text, coordinates…), never "{}".
 if p is None:
     out.append(raw[:120])
 elif p and method not in ("Page.navigate",):
@@ -179,7 +179,7 @@ print(f"{out[0]}\n{out[1]}\n\n" + "\n".join(out[2:]), end="")
 PY2
 }
 
-# Escapa barras invertidas y comillas para un literal de AppleScript.
+# Escapes backslashes and quotes for an AppleScript literal.
 esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
 
 plain="$(describe "$1" "$2" "${3:-}")"
@@ -199,12 +199,12 @@ if [ "${BROWSER_HANDLER_APPROVE_DRYRUN:-}" = 1 ]; then
   ans="${BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER:-N}"
 elif [ "$(uname)" = Darwin ]; then
   afplay /System/Library/Sounds/Glass.aiff >/dev/null 2>&1 &
-  # Diálogo nativo con teclas n/y/a (PyObjC del repo); si falla, el de AppleScript.
+  # Native dialog with n/y/a keys (the repo's PyObjC); if it fails, the AppleScript one.
   repo="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
   ans="$("$repo/.venv/bin/python" "$repo/bin/browser-handler-dialog" "${plain%%$'\n'*}" "${plain#*$'\n'}" "$give_up" 2>/dev/null)" || ans=""
   case "$ans" in N|Y|A) ;; *) ans="$(osascript -e "$script" 2>/dev/null)" || ans=N ;; esac
 else
-  # Linux: zenity. Aceptar = Y, Cancelar/cerrar/timeout = N, botón extra = A.
+  # Linux: zenity. Accept = Y, Cancel/close/timeout = N, extra button = A.
   out="$(zenity --question --title=browser-handler --text="$(printf '%s' "$plain" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g')" \
     --ok-label="Y — this time" --cancel-label="N — deny" --extra-button="A — always" \
     --timeout="$give_up" 2>/dev/null)" && ans=Y || ans=N

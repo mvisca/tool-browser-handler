@@ -1,21 +1,21 @@
 #!/bin/bash
-# Instala browser-handler (CLI en ~/.local/bin) y su icono de barra de menús (LaunchAgent al iniciar sesión).
-#   ./install.sh               instala o reinstala (migra una instalación previa de chrome-dev o browser-dev)
-#   ./install.sh --uninstall   quita el enlace, el LaunchAgent y los hooks/permisos de ~/.claude/settings.json
-#                              (no borra perfiles ni el venv)
-#   ./install.sh --settings-only [add|remove]   solo hooks/permisos de Claude Code (tests)
-# Ejecutable desde cualquier carpeta: resuelve su propia ruta.
+# Installs browser-handler (CLI in ~/.local/bin) and its menu bar icon (LaunchAgent at login).
+#   ./install.sh               install or reinstall (migrates a previous chrome-dev or browser-dev install)
+#   ./install.sh --uninstall   removes the link, the LaunchAgent and the hooks/permissions in ~/.claude/settings.json
+#                              (does not delete profiles or the venv)
+#   ./install.sh --settings-only [add|remove]   only Claude Code hooks/permissions (tests)
+# Runnable from any directory: resolves its own path.
 set -euo pipefail
 REPO="$(cd "$(dirname "$0")" && pwd)"
 LABEL="io.github.mvisca.browser-handler-menubar"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 LINK="$HOME/.local/bin/browser-handler"
-SKILL_LINK="$HOME/.claude/skills/browser-handler"   # skill global, versionada en skills/ del repo
+SKILL_LINK="$HOME/.claude/skills/browser-handler"   # global skill, versioned in the repo's skills/
 DOMAIN="gui/$(id -u)"
 SETTINGS="${BROWSER_HANDLER_CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
 
-# Hooks SessionStart/SessionEnd y permisos allow/ask de browser-handler en ~/.claude/settings.json; idempotente.
-# add | remove. Conserva el resto del fichero y su formato (indent 2).
+# browser-handler SessionStart/SessionEnd hooks and allow/ask permissions in ~/.claude/settings.json; idempotent.
+# add | remove. Keeps the rest of the file and its format (indent 2).
 claude_settings() {
   [ -f "$SETTINGS" ] || { [ "$1" = add ] && echo '{}' >"$SETTINGS" || return 0; }
   /usr/bin/python3 - "$1" "$SETTINGS" "$LINK" <<'PY'
@@ -25,7 +25,7 @@ d = json.load(open(path))
 hooks = d.setdefault("hooks", {})
 for event, arg in (("SessionStart", "session-start"), ("SessionEnd", "session-end")):
     cmd = f"{link} {arg}"
-    old = f"{link[:-len('browser-handler')]}browser-dev {arg}"  # nombre anterior
+    old = f"{link[:-len('browser-handler')]}browser-dev {arg}"  # previous name
     groups = [g for g in hooks.get(event, [])
               if not any(h.get("command") in (cmd, old) for h in g.get("hooks", []))]
     if mode == "add":
@@ -34,7 +34,7 @@ for event, arg in (("SessionStart", "session-start"), ("SessionEnd", "session-en
         hooks[event] = groups
     else:
         hooks.pop(event, None)
-# Consultas y arranque sin prompt; lo que relaja la protección o escribe config, con prompt.
+# Queries and startup without prompt; anything that relaxes protection or writes config, with prompt.
 rules = {
     "allow": ["start", "stop", "status", "list", "sessions", "log", "actions", "pause"],
     "ask": ["resume", "whitelist", "clean", "mcp", "ports"],
@@ -43,7 +43,7 @@ perms = d.setdefault("permissions", {})
 for kind, subs in rules.items():
     lst = perms.setdefault(kind, [])
     new = [f"Bash(browser-handler {s}*)" for s in subs]
-    old = ["Bash(browser-dev *)", "Bash(browser-handler *)"]  # reglas anteriores
+    old = ["Bash(browser-dev *)", "Bash(browser-handler *)"]  # previous rules
     lst[:] = [r for r in lst if r not in new + old]
     if mode == "add":
         lst.extend(new)
@@ -76,7 +76,7 @@ if [ "${1:-}" = --uninstall ]; then
   exit 0
 fi
 
-# Migración desde chrome-dev: cerrar su instancia, mover el perfil a browser-handler/chrome, quitar lo viejo.
+# Migration from chrome-dev: close its instance, move the profile to browser-handler/chrome, remove the old bits.
 OLD_LABEL="io.github.mvisca.chrome-dev-menubar"
 if [ -f "$HOME/.local/state/chrome-dev/pid" ] || [ -e "$HOME/.local/share/chrome-dev" ]; then
   launchctl bootout "$DOMAIN/$OLD_LABEL" 2>/dev/null || true
@@ -96,7 +96,7 @@ if [ -f "$HOME/.local/state/chrome-dev/pid" ] || [ -e "$HOME/.local/share/chrome
   echo "browser-handler: migrated from chrome-dev"
 fi
 
-# Migración desde browser-dev (nombre anterior): cerrar su instancia, mover perfiles y estado, quitar lo viejo.
+# Migration from browser-dev (previous name): close its instance, move profiles and state, remove the old bits.
 OLD_LABEL="io.github.mvisca.browser-dev-menubar"
 OLD_SHARE="$HOME/.local/share/browser-dev"
 OLD_STATE="$HOME/.local/state/browser-dev"
@@ -138,14 +138,14 @@ else
   "$REPO/.venv/bin/pip" install -q -r "$REPO/requirements.txt"
 fi
 
-# Linux: sin icono de barra de menús ni LaunchAgent; el diálogo de aprobación usa zenity.
+# Linux: no menu bar icon or LaunchAgent; the approval dialog uses zenity.
 if [ "$(uname)" != Darwin ]; then
   claude_settings add
   echo "browser-handler: installed (CLI: $LINK)"
   exit 0
 fi
 
-# KeepAlive solo si muere con error: "Salir del icono" lo deja cerrado hasta el próximo login.
+# KeepAlive only if it dies with an error: quitting from the icon leaves it closed until next login.
 cat >"$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -167,11 +167,11 @@ cat >"$PLIST" <<EOF
 EOF
 
 launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
-# bootout es asíncrono: bootstrap antes de que se descargue falla con "5: Input/output error"
+# bootout is asynchronous: bootstrap before it unloads fails with "5: Input/output error"
 for i in $(seq 1 20); do launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1 || break; sleep 0.25; done
 for i in 1 2 3; do launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null && break; sleep 1; done \
   || launchctl bootstrap "$DOMAIN" "$PLIST"
-# Relanza el icono para que use el código recién instalado; no falla si el agente no quedó cargado.
+# Relaunches the icon so it uses the freshly installed code; doesn't fail if the agent isn't loaded.
 launchctl kickstart -k "$DOMAIN/$LABEL" 2>/dev/null || true
 claude_settings add
 echo "browser-handler: installed (CLI: $LINK · icon: $LABEL)"

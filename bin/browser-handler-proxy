@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Proxy CDP de una instancia de browser-handler.
+"""CDP proxy for a browser-handler instance.
 
-Uso: browser-handler-proxy --instance NOMBRE --port PUERTO --browser-bin RUTA --profile-dir DIR [-- args del navegador]
+Usage: browser-handler-proxy --instance NAME --port PORT --browser-bin PATH --profile-dir DIR [-- browser args]
 
-Lanza el navegador con --remote-debugging-pipe (el hijo lee comandos del fd 3 y escribe al fd 4; mensajes
-JSON terminados en \\0) y expone CDP solo en 127.0.0.1:PUERTO (HTTP + WS). Multiplexa varios clientes WS
-sobre el pipe reescribiendo ids y pasa cada comando por el Gate (pausa → whitelist → aprobador).
-Listo = escribe $BROWSER_HANDLER_STATE_DIR/instances/<instancia>.json; lo borra al salir.
-Salida: 0 normal (SIGTERM/SIGINT o el navegador murió), 3 puerto ocupado, 1 el navegador no arrancó.
+Launches the browser with --remote-debugging-pipe (the child reads commands from fd 3 and writes to fd 4;
+JSON messages terminated by \\0) and exposes CDP only on 127.0.0.1:PORT (HTTP + WS). Multiplexes several WS
+clients over the pipe by rewriting ids and passes each command through the Gate (pause → whitelist → approver).
+Ready = writes $BROWSER_HANDLER_STATE_DIR/instances/<instance>.json; removes it on exit.
+Exit: 0 normal (SIGTERM/SIGINT or the browser died), 3 port in use, 1 the browser did not start.
 """
 import argparse
 import asyncio
@@ -35,8 +35,8 @@ from browser_handler.gate import ActionLog, Gate, Whitelist  # noqa: E402
 STATE = Path(os.environ.get("BROWSER_HANDLER_STATE_DIR") or Path.home() / ".local/state/browser-handler")
 ORIGIN_RE = re.compile(r"^https?://(127\.0\.0\.1|localhost)(:\d+)?$")
 READY_TIMEOUT = 30
-OWNER_RE = re.compile(r"\.s(\d+)$")  # instancia de sesión: <navegador>.s<pid del agente>
-OWNER_POLL = float(os.environ.get("BROWSER_HANDLER_OWNER_POLL") or 5)  # s: dueño vivo y nombre de sesión
+OWNER_RE = re.compile(r"\.s(\d+)$")  # session instance: <browser>.s<agent pid>
+OWNER_POLL = float(os.environ.get("BROWSER_HANDLER_OWNER_POLL") or 5)  # s: owner alive and session name
 CLAUDE_SESSIONS = Path(os.environ.get("BROWSER_HANDLER_CLAUDE_SESSIONS") or Path.home() / ".claude/sessions")
 OWNER_PATH = "/_browser-handler/owner"
 OWNER_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="60">
@@ -78,7 +78,7 @@ class Client:
         self.ws = ws
         self.out = asyncio.Queue()
         self.tasks = set()
-        self.last_done = None  # Future del último comando: preserva el orden hacia el pipe
+        self.last_done = None  # Future of the last command: preserves order toward the pipe
         self.closed = False
 
     def send(self, msg):
@@ -115,12 +115,12 @@ class Proxy:
         self.clients = {}
         self.client_seq = itertools.count(1)
         self.pipe_seq = itertools.count(1)
-        self.inflight = {}  # pipe_id -> (Client, id original) | Future (comando interno)
+        self.inflight = {}  # pipe_id -> (Client, original id) | Future (internal command)
         self.sessions = {}  # sessionId -> Client
-        self.last_by_session = {}  # sessionId padre -> último Client que mandó comando por ella
+        self.last_by_session = {}  # parent sessionId -> last Client that sent a command through it
         self.last_attacher = None
-        self.target_owner = {}  # targetId -> Client que lo creó con Target.createTarget
-        # attachedToTarget (y eventos de su sesión) retenidos hasta saber quién creó el target
+        self.target_owner = {}  # targetId -> Client that created it with Target.createTarget
+        # attachedToTarget (and its session's events) held until we know who created the target
         self.parked = []
         self.parked_sids = set()
         self.proc = None
@@ -132,20 +132,20 @@ class Proxy:
         m = OWNER_RE.search(self.instance)
         self.owner_pid = int(m.group(1)) if m else None
         self.session_name = self.read_session_name() if self.owner_pid else None
-        self.owner_tid = None  # pestaña 1 con el nombre de la sesión: oculta a los clientes
+        self.owner_tid = None  # tab 1 with the session name: hidden from clients
         self.hidden_sids = set()
-        self.hidden_tids = set()  # la página de la sesión y su target "tab"
-        self.discovering = False  # Target.setDiscoverTargets ya activo en el pipe
+        self.hidden_tids = set()  # the session page and its "tab" target
+        self.discovering = False  # Target.setDiscoverTargets already active on the pipe
 
-    # --- Navegador y pipe ---
+    # --- Browser and pipe ---
 
     async def launch(self):
-        to_r, to_w = os.pipe()  # proxy → navegador (fd 3 del hijo)
-        from_r, from_w = os.pipe()  # navegador → proxy (fd 4 del hijo)
+        to_r, to_w = os.pipe()  # proxy → browser (child's fd 3)
+        from_r, from_w = os.pipe()  # browser → proxy (child's fd 4)
 
         def child_fds():
-            # Saca primero los extremos a fds altos: dup2 directo pisaría si ya ocupan el 3 o el 4.
-            # dup2 deja 3 y 4 heredables; el resto de fds de Python son CLOEXEC.
+            # Move the ends to high fds first: a direct dup2 would clobber them if they already occupy 3 or 4.
+            # dup2 leaves 3 and 4 inheritable; the rest of Python's fds are CLOEXEC.
             a = fcntl.fcntl(to_r, fcntl.F_DUPFD_CLOEXEC, 10)
             b = fcntl.fcntl(from_w, fcntl.F_DUPFD_CLOEXEC, 10)
             os.dup2(a, 3)
@@ -160,8 +160,8 @@ class Proxy:
         try:
             self.proc = await asyncio.create_subprocess_exec(
                 *cmd, stdin=asyncio.subprocess.DEVNULL, stdout=log, stderr=log,
-                # Sin pass_fds: exigiría que 3 y 4 existan ya en el proxy; close_fds=False es seguro
-                # porque los fds de Python no son heredables.
+                # No pass_fds: it would require 3 and 4 to already exist in the proxy; close_fds=False is safe
+                # because Python's fds are not inheritable.
                 close_fds=False, preexec_fn=child_fds, start_new_session=True,
             )
         finally:
@@ -172,8 +172,8 @@ class Proxy:
         reader = asyncio.StreamReader(limit=2 ** 31)
         await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(from_r, "rb", 0))
         self.wtransport, _ = await loop.connect_write_pipe(asyncio.Protocol, os.fdopen(to_w, "wb", 0))
-        # Referencia fuerte: asyncio solo guarda las tareas con referencia débil y el GC destruiría
-        # el lector del pipe en plena espera (el proxy saldría y mataría al navegador).
+        # Strong reference: asyncio only keeps weak references to tasks and the GC would destroy
+        # the pipe reader mid-wait (the proxy would exit and kill the browser).
         self.bg_tasks = [asyncio.create_task(self.read_pipe(reader)), asyncio.create_task(self.watch_browser())]
         if self.owner_pid:
             self.bg_tasks.append(asyncio.create_task(self.watch_owner(self.owner_pid)))
@@ -183,7 +183,7 @@ class Proxy:
         self.stop.set()
 
     async def watch_owner(self, pid):
-        # El proxy corre desacoplado: si el agente dueño muere sin pasar por SessionEnd, se cierra solo
+        # The proxy runs detached: if the owner agent dies without going through SessionEnd, it shuts itself down
         while True:
             await asyncio.sleep(OWNER_POLL)
             try:
@@ -197,7 +197,7 @@ class Proxy:
             self.session_name = self.read_session_name()
 
     def read_session_name(self):
-        # Nombre de Claude Code (/rename); si no hay, la carpeta de la sesión registrada por el hook
+        # Claude Code name (/rename); if none, the session folder recorded by the hook
         try:
             name = json.loads((CLAUDE_SESSIONS / f"{self.owner_pid}.json").read_text()).get("name")
             if name:
@@ -214,7 +214,7 @@ class Proxy:
         return f"pid {self.owner_pid}"
 
     async def setup_owner_tab(self):
-        # Pestaña 1 = página del proxy con el nombre; se crea antes que la de trabajo y se cierran las iniciales
+        # Tab 1 = proxy page with the name; created before the work tab, and the initial tabs are closed
         try:
             initial = [t["targetId"] for t in (await self.internal("Target.getTargets")).get("targetInfos", [])
                        if t.get("type") == "page"]
@@ -251,7 +251,7 @@ class Proxy:
         self.wtransport.write(json.dumps(msg).encode() + b"\0")
 
     async def internal(self, method, params=None, timeout=10):
-        # Comando propio del proxy: sin gate ni log
+        # The proxy's own command: no gate or log
         pid = next(self.pipe_seq)
         fut = asyncio.get_running_loop().create_future()
         self.inflight[pid] = fut
@@ -264,7 +264,7 @@ class Proxy:
             raise RuntimeError(msg["error"])
         return msg.get("result", {})
 
-    # --- Enrutado navegador → clientes ---
+    # --- Routing browser → clients ---
 
     def dispatch(self, msg):
         if "id" in msg:
@@ -287,7 +287,7 @@ class Proxy:
                 tid = (msg.get("result") or {}).get("targetId")
                 if tid and not client.closed:
                     self.target_owner[tid] = client
-                # Lo retenido sale antes que la respuesta: el cliente lo ve en el orden del navegador
+                # Held messages go out before the response: the client sees them in the browser's order
                 self.release_parked()
             msg["id"] = orig_id
             client.send(msg)
@@ -303,7 +303,7 @@ class Proxy:
             self.route_event(m)
 
     def hidden_target(self, info):
-        # El target "tab" que contiene la página de la sesión tiene otro id: se reconoce por su URL
+        # The "tab" target holding the session page has another id: recognized by its URL
         tid = info.get("targetId")
         if tid in self.hidden_tids:
             return True
@@ -339,13 +339,13 @@ class Proxy:
             tid = (params.get("targetInfo") or {}).get("targetId")
             owner = self.target_owner.get(tid)
             if owner is None and self.creating_target():
-                # Chrome emite attachedToTarget antes de responder a createTarget. Se retiene hasta
-                # esa respuesta, que llega por el mismo pipe ordenado (o se libera si el cliente cae).
+                # Chrome emits attachedToTarget before responding to createTarget. It is held until
+                # that response, which arrives over the same ordered pipe (or released if the client drops).
                 self.parked.append(msg)
                 self.parked_sids.add(params["sessionId"])
                 return
             if owner is not None:
-                # Target creado por un cliente: el aviso es solo suyo
+                # Target created by a client: the event is only theirs
                 self.sessions[params["sessionId"]] = owner
                 owner.send(msg)
                 return
@@ -367,7 +367,7 @@ class Proxy:
         if method in ("Target.targetDestroyed", "Target.detachedFromTarget") and params.get("targetId"):
             self.target_owner.pop(params["targetId"], None)
 
-    # --- Clientes → navegador ---
+    # --- Clients → browser ---
 
     async def handle_command(self, client, msg, prev, done):
         try:
@@ -388,7 +388,7 @@ class Proxy:
                 return
             if method == "Target.setDiscoverTargets" and sid is None and params.get("discover"):
                 if self.discovering:
-                    # Chrome no repite targetCreated en el mismo pipe: se anuncian a este cliente
+                    # Chrome doesn't repeat targetCreated on the same pipe: announce them to this client
                     flt = {"filter": params["filter"]} if "filter" in params else {}
                     for t in (await self.internal("Target.getTargets", flt)).get("targetInfos", []):
                         if not self.hidden_target(t):
@@ -449,13 +449,13 @@ class Proxy:
             self.bg_tasks.append(asyncio.create_task(self.reset_pipe(sids)))
 
     async def reset_pipe(self, sids):
-        # Sin clientes: Chrome no repite attachedToTarget en el pipe compartido, así que se sueltan
-        # las sesiones y se apaga el descubrimiento para que el siguiente cliente arranque de cero
+        # No clients: Chrome doesn't repeat attachedToTarget on the shared pipe, so sessions are detached
+        # and discovery is turned off so the next client starts from scratch
         for sid in sids:
             try:
                 await self.internal("Target.detachFromTarget", {"sessionId": sid})
             except RuntimeError:
-                pass  # sesión hija que cayó con su padre
+                pass  # child session that dropped with its parent
             except (ConnectionError, asyncio.TimeoutError):
                 return
         try:
@@ -498,7 +498,7 @@ class Proxy:
         return web.json_response(pages)
 
     async def json_activate(self, request):
-        # La pone al frente en su ventana (el icono lo usa al elegir una pestaña); sin gate: no lee ni cambia la página
+        # Brings it to the front in its window (the icon uses it when picking a tab); no gate: doesn't read or change the page
         await self.ready.wait()
         tid = request.match_info["id"]
         if self.hidden_target({"targetId": tid}):
@@ -559,7 +559,7 @@ class Proxy:
         app.router.add_get("/devtools/browser/{token}", self.ws_browser)
         return app
 
-    # --- Ciclo de vida ---
+    # --- Lifecycle ---
 
     def write_instance(self):
         info = {
@@ -637,7 +637,7 @@ class Proxy:
             await runner.cleanup()
             self.inst_file.unlink(missing_ok=True)
         if self.owner_gone:
-            # Perfil y puerto de la sesión huérfana: los recoge gc_sessions (misma ruta que SessionEnd)
+            # Profile and port of the orphaned session: gc_sessions collects them (same path as SessionEnd)
             subprocess.Popen([str(REPO / "bin" / "browser-handler"), "_reap", ""], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return self.exit_code

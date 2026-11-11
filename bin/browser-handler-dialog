@@ -1,7 +1,7 @@
-"""Diálogo nativo N/Y/A con atajos de teclado (PyObjC). Lo usa browser-handler-approve.
+"""Native N/Y/A dialog with keyboard shortcuts (PyObjC). Used by browser-handler-approve.
 
-Uso: browser-handler-dialog <titulo> <texto> <segundos>
-Imprime N, Y o A. Teclas: n, y, a (también Escape → N). Al agotarse el tiempo: N.
+Usage: browser-handler-dialog <title> <text> <seconds>
+Prints N, Y or A. Keys: n, y, a (also Escape → N). On timeout: N.
 """
 import sys
 
@@ -10,7 +10,7 @@ from AppKit import (NSAlert, NSApplication, NSApplicationActivationPolicyAccesso
 from Foundation import NSObject
 
 BUTTONS = ("N — deny", "Y — this time", "A — always")
-KEYS = {"n": 1000, "\x1b": 1000, "y": 1001, "a": 1002}  # códigos de runModal por botón
+KEYS = {"n": 1000, "\x1b": 1000, "y": 1001, "a": 1002}  # runModal codes per button
 
 
 class Abort(NSObject):
@@ -25,9 +25,9 @@ def main():
     alert = NSAlert.alloc().init()
     alert.setMessageText_(title)
     alert.setInformativeText_(text)
-    alert.setAlertStyle_(1)  # aviso
+    alert.setAlertStyle_(1)  # warning
     for label in BUTTONS:
-        alert.addButtonWithTitle_(label).setKeyEquivalent_("")  # sin Enter por defecto: solo n/y/a/Escape o clic
+        alert.addButtonWithTitle_(label).setKeyEquivalent_("")  # no default Enter: only n/y/a/Escape or click
 
     def on_key(event):
         code = KEYS.get((event.charactersIgnoringModifiers() or "").lower())
@@ -37,7 +37,7 @@ def main():
         return None
 
     monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(NSKeyDownMask, on_key)
-    alert.window().setLevel_(3)  # por encima de las ventanas normales
+    alert.window().setLevel_(3)  # above normal windows
     target = Abort.alloc().init()
     timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(secs, target, "fire:", None, False)
     NSRunLoop.currentRunLoop().addTimer_forMode_(timer, NSModalPanelRunLoopMode)
@@ -51,4 +51,4 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        sys.exit(1)  # sin salida: el aprobador usa el diálogo de AppleScript
+        sys.exit(1)  # no output: the approver uses the AppleScript dialog

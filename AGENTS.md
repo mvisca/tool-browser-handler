@@ -13,7 +13,7 @@ If a dependency from `requirements.txt` is missing:
 
 ## Conventions
 
-- Bash 3.2 (macOS), `set -euo pipefail`; Python from the `.venv` (uv). Comments in Spanish, low density.
+- Bash 3.2 (macOS), `set -euo pipefail`; Python from the `.venv` (uv). Comments in English, low density.
 - The feinai DB (`.feinai/`) is local state: it is not committed.
 - Tests do not touch `~/.local/{share,state}/browser-handler`, `~/.claude` or `~/.claude.json`: use
   `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`, `BROWSER_HANDLER_CLAUDE_SETTINGS`,

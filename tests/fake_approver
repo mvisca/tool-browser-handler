@@ -1,5 +1,5 @@
 #!/bin/bash
-# Aprobador falso: <instancia> <metodo> <resumen-params>. Respuesta en FAKE_ANSWER.
+# Fake approver: <instance> <method> <params-summary>. Answer in FAKE_ANSWER.
 set -euo pipefail
 
 metodo="${2:-}"

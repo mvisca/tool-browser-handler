@@ -27,7 +27,7 @@ def pid_alive(pid):
         os.kill(pid, 0)
     except ProcessLookupError:
         return False
-    # Zombi de otro padre: cuenta como muerto
+    # Zombie of another parent: counts as dead
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
     return bool(out.strip()) and not out.strip().startswith("Z")
 
@@ -204,7 +204,7 @@ async def test_aprobador_n_deniega_y_no_llega(make_proxy):
         r = await c.call(7, "Page.navigate", {"url": "x"}, sessionId="S-9")
         assert r == {"id": 7, "sessionId": "S-9",
                      "error": {"code": -32000, "message": "browser-handler: denied by the human"}}
-        # Lo siguiente sí pasa: el navegador nunca vio el comando denegado (no hay respuesta suelta)
+        # The next one does pass: the browser never saw the denied command (no stray response)
         r = await c.call(8, "DOM.getDocument")
         assert r["result"]["echo"] == "DOM.getDocument"
         assert 7 not in [x.get("id") for x in c.events]
@@ -276,7 +276,7 @@ async def test_comodin(make_proxy, state_dir):
     assert p.log_lines()[0]["decision"] == "whitelist"
 
 
-# --- Multiplexado ---
+# --- Multiplexing ---
 
 async def test_dos_clientes_ids_que_colisionan(make_proxy):
     p = make_proxy()
@@ -304,19 +304,19 @@ async def test_eventos_por_session_id(make_proxy):
         sb = rb["result"]["sessionId"]
         assert sa != sb
 
-        # Evento de la sesión de b: solo b
+        # Event from b's session: only b
         await a.call(2, "Test.emit", {"method": "Page.loadEventFired", "sessionId": sb, "params": {"n": 1}})
         ev = await b.recv_until(lambda d: d.get("method") == "Page.loadEventFired")
         assert ev["sessionId"] == sb
-        # Evento de la sesión de a: solo a
+        # Event from a's session: only a
         await b.call(2, "Test.emit", {"method": "Page.frameNavigated", "sessionId": sa})
         ev = await a.recv_until(lambda d: d.get("method") == "Page.frameNavigated")
         assert ev["sessionId"] == sa
-        # Sin sessionId: a todos
+        # No sessionId: to everyone
         await a.call(3, "Test.emit", {"method": "Target.targetCreated", "params": {"x": 1}})
         assert [e for e in a.events if e.get("method") == "Target.targetCreated"]
         await b.recv_until(lambda d: d.get("method") == "Target.targetCreated")
-        # Sincroniza: todo lo anterior ya llegó
+        # Sync: everything above has arrived
         await a.call(4, "DOM.getDocument")
         await b.call(4, "DOM.getDocument")
         assert not [e for e in a.events if e.get("method") == "Page.loadEventFired"]
@@ -327,7 +327,7 @@ async def test_eventos_por_session_id(make_proxy):
 
 
 async def test_attached_to_target_va_al_cliente_que_creo_el_target(make_proxy):
-    # B activa auto-attach y luego A crea la pestaña: la sesión es de A, no del último que adjuntó
+    # B enables auto-attach and then A creates the tab: the session belongs to A, not the last one to attach
     p = make_proxy(whitelist_extra=["Test.*", "Target.createTarget"])
     a, b = await connect(p), await connect(p)
     try:
@@ -356,7 +356,7 @@ async def test_attached_to_target_va_al_cliente_que_creo_el_target(make_proxy):
 
 
 async def test_target_cerrado_libera_asociacion(make_proxy):
-    # Tras cerrar el target creado por A, un attachedToTarget con ese targetId vuelve a la regla actual
+    # After closing the target created by A, an attachedToTarget with that targetId falls back to the current rule
     p = make_proxy(whitelist_extra=["Test.*", "Target.createTarget", "Target.closeTarget"])
     a, b = await connect(p), await connect(p)
     try:
@@ -389,7 +389,7 @@ async def test_respuesta_con_session_id_vuelve_al_cliente(make_proxy):
 
 
 async def test_orden_por_cliente(make_proxy):
-    # El comando que espera aprobación no deja que el siguiente se adelante en el pipe
+    # The command awaiting approval doesn't let the next one overtake it in the pipe
     p = make_proxy(env={"FAKE_ANSWER": "Y"}, whitelist_extra=["Test.*"])
     c = await connect(p)
     try:
@@ -401,7 +401,7 @@ async def test_orden_por_cliente(make_proxy):
         await c.close()
 
 
-# --- HTTP / seguridad ---
+# --- HTTP / security ---
 
 async def test_ws_token_incorrecto_404(make_proxy):
     p = make_proxy()
@@ -444,11 +444,11 @@ async def test_json_version_y_list(make_proxy):
     assert v["V8-Version"] == "1.0"
     assert v["WebKit-Version"] == "x"
     assert lst == [{"id": "T1", "type": "page", "title": "Fake", "url": "about:blank"}]
-    # Comandos internos: ni gate ni log
+    # Internal commands: neither gate nor log
     assert p.log_lines() == []
 
 
-# --- Ciclo de vida ---
+# --- Lifecycle ---
 
 async def test_fichero_de_instancia(make_proxy, tmp_path, state_dir):
     p = make_proxy()
@@ -506,7 +506,7 @@ def test_puerto_ocupado_sale_3(state_dir, tmp_path):
     assert not (state_dir / "instances" / "default.json").exists()
 
 
-# --- Pestaña de la sesión dueña ---
+# --- Owner session's tab ---
 
 async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_path):
     me = os.getpid()
@@ -523,7 +523,7 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
             async with s.get(p.base + "/json/list") as r:
                 lst = await r.json()
         assert '<h1 id="n" style="font-family:Arial,sans-serif">Mi sesión &lt;1&gt;</h1>' in page
-        # La inicial (T1) se cerró; la de la sesión (NT-1) no se ve; queda la de trabajo (NT-2)
+        # The initial one (T1) was closed; the session's (NT-1) is hidden; the work tab (NT-2) remains
         assert [t["id"] for t in lst] == ["NT-2"]
         c = await connect(p)
         try:
@@ -540,7 +540,7 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
             assert changed == ["NT-2"]
         finally:
             await c.close()
-        # Revalidación: un /rename se refleja sin reiniciar
+        # Revalidation: a /rename is reflected without restarting
         (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "Renombrada"}))
         await asyncio.sleep(0.6)
         async with aiohttp.ClientSession() as s:
@@ -551,7 +551,7 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
 
 
 async def test_pestana_de_sesion_oculta_tambien_su_target_tab(state_dir, tmp_path):
-    # puppeteer descubre con filtro [{}]: si ve el "tab" de la pestaña oculta espera su página y se cuelga
+    # puppeteer discovers with filter [{}]: if it sees the hidden tab's "tab" it waits for its page and hangs
     me = os.getpid()
     sessions = tmp_path / "claude-sessions"
     sessions.mkdir()
@@ -577,7 +577,7 @@ async def test_pestana_de_sesion_oculta_tambien_su_target_tab(state_dir, tmp_pat
 
 
 async def test_cliente_que_se_reconecta_recibe_los_targets_existentes(make_proxy):
-    # Chrome solo anuncia los targets la primera vez en el pipe compartido; el proxy los repite al resto
+    # Chrome only announces targets the first time on the shared pipe; the proxy repeats them to the rest
     p = make_proxy()
     a = await connect(p)
     await a.call(1, "Target.setDiscoverTargets", {"discover": True})

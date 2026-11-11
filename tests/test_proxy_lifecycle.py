@@ -17,10 +17,10 @@ def load_proxy():
 
 
 async def test_tareas_de_fondo_sobreviven_al_recolector_de_basura(state_dir, tmp_path):
-    # Regresión: el lector del pipe y el vigilante del navegador se creaban con create_task sin
-    # guardar la referencia. asyncio solo los referencia débilmente: el GC los destruía en plena
-    # espera (GeneratorExit), el lector terminaba, el proxy salía y cerraba Chrome a los pocos
-    # segundos de conectarse el MCP (justo cuando más objetos se crean).
+    # Regression: the pipe reader and the browser watcher were created with create_task without
+    # keeping the reference. asyncio only references them weakly: the GC destroyed them mid-wait
+    # (GeneratorExit), the reader ended, the proxy exited and closed Chrome a few seconds after
+    # the MCP connected (right when most objects are created).
     mod = load_proxy()
     args = mod.parse_args(["--instance", "gc", "--port", "0", "--browser-bin", str(TESTS / "fake_browser.py"),
                            "--profile-dir", str(tmp_path / "profile")])

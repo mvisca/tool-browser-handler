@@ -37,7 +37,7 @@ def test_escapes_quotes_and_backslashes():
     r = run("chrome", 'Runtime.evaluate"x', r'{"expression":"a\\b"}')
     assert r.returncode == 0
     assert r'Runtime.evaluate\"x' in r.stderr
-    # El JSON se muestra como "clave: valor"; la barra invertida del valor queda escapada.
+    # The JSON is shown as "key: value"; the value's backslash stays escaped.
     assert r'expression: a\\b' in r.stderr
 
 

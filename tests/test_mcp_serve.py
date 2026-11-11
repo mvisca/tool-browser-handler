@@ -20,8 +20,8 @@ class McpEnv(Env):
         return None
 
     def cleanup(self):
-        # El arranque en segundo plano puede seguir en curso: esperar a que deje la instancia
-        # (o a que muera) antes de pararla
+        # The background startup may still be running: wait for it to leave the instance
+        # (or to die) before stopping it
         log_files = list(self.state.glob("*.mcp-serve.log"))
         if log_files:
             end = time.time() + 15
@@ -46,7 +46,7 @@ def url(port, version="1.11.0"):
 
 
 def test_arranca_en_segundo_plano_y_exec_npx(cli):
-    # Sin agente identificable: instancia por defecto, anotado en el log
+    # No identifiable agent: default instance, noted in the log
     r = cli.run("mcp-serve")
     assert r.returncode == 0, r.stderr
     assert r.stdout == ""
@@ -193,7 +193,7 @@ def test_ayuda_menciona_mcp_serve(cli):
 
 
 def test_agente_hijo_comparte_la_instancia_del_raiz(cli):
-    # Un agente hijo (proceso aparte bajo otro agente) no abre navegador: usa la instancia del ancestro raíz
+    # A child agent (separate process under another agent) opens no browser: uses the root ancestor's instance
     inner = cli.tmp / "hijo"
     inner.write_text('#!/bin/bash\nexport BROWSER_HANDLER_TEST_AGENT="$OUTER $$"\n'
                      '"$FAKE_CLI" mcp-serve 2>"$FAKE_OUT.err"\necho $? >"$FAKE_OUT.rc"\nexec sleep 600\n')
@@ -215,7 +215,7 @@ def test_agente_hijo_comparte_la_instancia_del_raiz(cli):
 
 
 def test_proxy_se_cierra_solo_si_muere_el_agente(cli):
-    # kill -9 del agente: sin SessionEnd ni menú bar, el proxy detecta al dueño muerto y limpia
+    # kill -9 of the agent: without SessionEnd or menu bar, the proxy detects the dead owner and cleans up
     cli.env["BROWSER_HANDLER_OWNER_POLL"] = "0.3"
     p, rc, err = cli.agent()
     assert rc == 0, err
@@ -242,5 +242,5 @@ def test_status_muestra_el_nombre_de_la_sesion(cli):
     assert cli.wait_instance(f"chrome.s{p.pid}") is not None
     st = json.loads(cli.run("status", "--json").stdout)
     assert [i["session"] for i in st["instances"]] == ["Mi sesión"]
-    # La pestaña de la sesión no cuenta: queda solo la de trabajo
+    # The session's tab doesn't count: only the work tab remains
     assert [i["tabs"] for i in st["instances"]] == [1]

@@ -65,7 +65,7 @@ def test_rm_libera_y_se_reutiliza(cli):
     inst = cli.instances()
     assert inst["chrome.a"]["port"] == cli.base + 3
     assert inst["chrome.b"]["port"] == cli.base + 4
-    # En marcha: no se puede liberar
+    # Running: cannot be released
     r = cli.run("ports", "rm", "chrome.a")
     assert r.returncode != 0
     assert "chrome.a" in registry(cli)
@@ -89,7 +89,7 @@ def test_puerto_ocupado_falla_sin_plan_b(cli):
         assert f"(pid {os.getpid()})" in r.stderr
         assert cli.instances() == {}
         assert not (cli.state / "chrome.proxy.log").exists()
-        # Tampoco se mueve a otro puerto
+        # Nor is it moved to another port
         assert registry(cli)["chrome"] == cli.base
 
 
@@ -101,10 +101,10 @@ def test_registro_perdido_pide_ports_add(cli):
     assert r.returncode != 0
     assert "browser-handler ports add chrome.admin" in r.stderr
     assert cli.instances() == {}
-    # Las reservas fijas sí se recrean y la instancia por defecto arranca
+    # Fixed reservations are recreated and the default instance starts
     cli.run("start", check=True)
     assert cli.instances()["chrome"]["port"] == cli.base
-    # Un reintento no reasigna en silencio
+    # A retry doesn't silently reassign
     assert cli.run("start", "--profile", "admin").returncode != 0
     cli.run("ports", "add", "chrome.admin", str(cli.base + 5), check=True)
     cli.run("start", "--profile", "admin", check=True)
@@ -125,14 +125,14 @@ def test_ports_add_rm_validaciones(cli):
     cli.run("ports", "add", "brave.work", str(b + 6), check=True)
     assert registry(cli)["brave.work"] == b + 6
     bad = [
-        ("brave.work", str(b + 7)),      # ya tiene puerto
-        ("chrome.x", str(b + 6)),        # puerto duplicado
-        ("chrome.x", str(b)),            # fuera del rango de extras
+        ("brave.work", str(b + 7)),      # already has a port
+        ("chrome.x", str(b + 6)),        # duplicate port
+        ("chrome.x", str(b)),            # outside the extras range
         ("chrome.x", str(b + 10)),
         ("chrome.x", "abc"),
-        ("Chrome.X", str(b + 7)),        # nombre inválido
+        ("Chrome.X", str(b + 7)),        # invalid name
         ("firefox.x", str(b + 7)),
-        ("chrome", str(b + 7)),          # reserva fija
+        ("chrome", str(b + 7)),          # fixed reservation
         ("chrome.x", ""),
     ]
     for name, port in bad:
@@ -152,7 +152,7 @@ def test_registro_con_comentarios(cli):
     (cli.state / "ports").write_text(f"# registro\nchrome {b}\n\n# extra\nchrome.admin {b + 6}\n")
     cli.run("start", "--profile", "admin", check=True)
     assert cli.instances()["chrome.admin"]["port"] == b + 6
-    # Las reservas que falten se añaden
+    # Missing reservations are added
     assert registry(cli)["brave"] == b + 1
 
 
@@ -178,7 +178,7 @@ def test_mcp_por_defecto_sigue_a_use(cli):
     prefix = "mcp add-json -s local browser-handler "
     add = mcp_adds(cli)
     assert len(add) == 1 and add[0].startswith(prefix)
-    # El navegador por defecto (brave) se resuelve al servir; el registro conserva su puerto
+    # The default browser (brave) is resolved when serving; the registry keeps its port
     assert json.loads(add[0][len(prefix):])["args"] == ["mcp-serve"]
 
 

@@ -26,7 +26,7 @@ def port_free(p):
 
 
 def free_base():
-    # Rango de 10 puertos libres para BROWSER_HANDLER_PORT_BASE (no pisa 9222-9231 de la máquina)
+    # Range of 10 free ports for BROWSER_HANDLER_PORT_BASE (doesn't clash with the machine's 9222-9231)
     for base in range(29220, 40000, 10):
         if all(port_free(p) for p in range(base, base + 10)):
             return base
@@ -51,12 +51,12 @@ class Env:
         claude = bindir / "claude"
         claude.write_text('#!/bin/bash\necho "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n')
         claude.chmod(0o755)
-        # npx falso: registra argv y sale 0 sin escribir nada en stdout
+        # Fake npx: logs argv and exits 0 without writing to stdout
         self.npx_log = tmp_path / "npx.log"
         npx = bindir / "npx"
         npx.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\nexit 0\n')
         npx.chmod(0o755)
-        # Agente falso: se declara agente (BROWSER_HANDLER_TEST_AGENT=$$), lanza mcp-serve y queda vivo
+        # Fake agent: declares itself an agent (BROWSER_HANDLER_TEST_AGENT=$$), launches mcp-serve and stays alive
         self.agent_bin = bindir / "agente-falso"
         self.agent_bin.write_text(
             '#!/bin/bash\nexport BROWSER_HANDLER_TEST_AGENT=$$\n'
@@ -66,7 +66,7 @@ class Env:
         self.tmp = tmp_path
         self.project = tmp_path / "project"
         self.project.mkdir()
-        # Aislamiento total: HOME, estado y datos temporales; navegador, aprobador y claude falsos
+        # Full isolation: temporary HOME, state and data; fake browser, approver and claude
         self.env = {
             "PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin",
             "HOME": str(self.home),
@@ -75,13 +75,13 @@ class Env:
             "BROWSER_HANDLER_BIN": str(TESTS / "fake_browser.py"),
             "BROWSER_HANDLER_APPROVER": str(TESTS / "fake_approver"),
             "BROWSER_HANDLER": "chrome",
-            "BROWSER_HANDLER_INSTALLED": "chrome brave chromium",   # independiente de lo instalado en la Mac
+            "BROWSER_HANDLER_INSTALLED": "chrome brave chromium",   # independent of what's installed on the Mac
             "BROWSER_HANDLER_HABITUAL": "",
             "FAKE_ANSWER": "N",
             "FAKE_CLAUDE_LOG": str(self.claude_log),
             "BROWSER_HANDLER_NO_PROC_SCAN": "1",
             "FAKE_NPX_LOG": str(self.npx_log),
-            # Sin agente identificable salvo el agente falso (no sube hasta el claude real)
+            # No identifiable agent except the fake one (doesn't walk up to the real claude)
             "BROWSER_HANDLER_TEST_AGENT": "",
         }
         self.base = free_base()
@@ -108,7 +108,7 @@ class Env:
         return self.npx_log.read_text().splitlines() if self.npx_log.exists() else []
 
     def agent(self, *args):
-        """Lanza un agente falso que ejecuta mcp-serve; devuelve (proceso, rc, stderr)."""
+        """Launches a fake agent that runs mcp-serve; returns (process, rc, stderr)."""
         out = self.tmp / f"agent{len(self.agents)}"
         env = dict(self.env, FAKE_CLI=str(CLI), FAKE_OUT=str(out), FAKE_ARGS=" ".join(args))
         p = subprocess.Popen([str(self.agent_bin)], env=env, stdin=subprocess.DEVNULL,
@@ -134,14 +134,14 @@ class Env:
             if p.poll() is None:
                 p.kill()
                 p.wait()
-        # El arranque en segundo plano de mcp-serve puede seguir en curso
+        # mcp-serve's background startup may still be running
         for f in self.state.glob("*.mcp-serve.log"):
             name = f.name[:-len(".mcp-serve.log")]
             wait_for(lambda: name in self.instances() or "did not start" in f.read_text()
                      or "in use" in f.read_text() or "no ports left" in f.read_text(), 3)
         self.note_pids()
         self.run("stop", "--all")
-        # Solo procesos que arrancó este test (pids leídos del estado aislado) y que siguen siendo el proxy
+        # Only processes started by this test (pids read from the isolated state) that are still the proxy
         for pid in self.seen_pids:
             if proxy_alive(pid):
                 os.kill(pid, signal.SIGKILL)
@@ -168,18 +168,18 @@ def test_start_dos_instancias_y_stop(cli):
     cli.run("start", check=True)
     inst = cli.instances()
     assert set(inst) == {"chrome", "chrome.admin"}
-    # Puerto por nombre, no por orden de llegada
+    # Port by name, not by arrival order
     assert inst["chrome"]["port"] == cli.base
     assert inst["chrome.admin"]["port"] == cli.base + 3
     assert inst["chrome.admin"]["profile_dir"] == str(cli.data / "chrome.admin")
     assert inst["chrome"]["profile_dir"] == str(cli.data / "chrome")
     assert (cli.data / "chrome.admin").is_dir() and (cli.data / "chrome").is_dir()
 
-    # Ya en marcha: no lanza otra
+    # Already running: doesn't launch another
     cli.run("start", "--profile", "admin", check=True)
     assert cli.instances()["chrome.admin"]["pid"] == inst["chrome.admin"]["pid"]
 
-    # Sin nombre y con dos instancias: error
+    # No name and two instances: error
     r = cli.run("stop")
     assert r.returncode != 0
     assert set(cli.instances()) == {"chrome", "chrome.admin"}
@@ -312,7 +312,7 @@ def test_actions(cli):
 
 
 def test_mcp_instancia(cli):
-    # Sin entrada en el registro: error
+    # No registry entry: error
     r = cli.run("mcp", "on", str(cli.project), "--instance", "chrome.admin")
     assert r.returncode != 0
     assert "add-json" not in (cli.claude_log.read_text() if cli.claude_log.exists() else "")
@@ -348,7 +348,7 @@ def test_sessions_cli(cli):
     my_pid = os.getpid()
     (sess_dir / "claude-test-id").write_text(f"{my_pid} claude {cli.project}\n")
     (sess_dir / "dead-test-id").write_text(f"9999999 claude {cli.project}\n")
-    # Nombre y color de la sesión: ~/.claude/sessions/<pid>.json y el último agent-color de su transcript
+    # Session name and color: ~/.claude/sessions/<pid>.json and the last agent-color in its transcript
     cs = cli.home / ".claude" / "sessions"
     cs.mkdir(parents=True)
     (cs / f"{my_pid}.json").write_text(json.dumps({"pid": my_pid, "sessionId": "sid-1", "cwd": str(cli.project),
@@ -368,8 +368,8 @@ def test_sessions_cli(cli):
 
 
 def test_nombre_y_color_de_sesion_sin_fichero_de_sesion(cli):
-    """Sin <pid>.json de la sesión, nombre y color salen vacíos sin abortar (set -e cortaba el JSON de
-    status a medias y el icono mostraba «?»)."""
+    """Without the session's <pid>.json, name and color come out empty without aborting (set -e cut
+    status's JSON halfway and the icon showed "?")."""
     funcs = 'source <(sed -n "/^jstr()/p; /^session_name_of()/,/^}/p; /^session_color_of()/,/^}/p" "$1")'
     r = subprocess.run(["bash", "-c", f'set -euo pipefail; {funcs}; CLAUDE_SESSIONS="$2"; '
                         'echo "[$(session_name_of 4242)][$(session_color_of 4242)]"', "_", str(CLI),
@@ -378,11 +378,11 @@ def test_nombre_y_color_de_sesion_sin_fichero_de_sesion(cli):
 
 
 def test_sessions_ignora_daemon_y_procesos_de_reserva(cli, tmp_path):
-    """El daemon de Claude Code y sus procesos auxiliares no son sesiones; un proceso de reserva solo
-    cuenta cuando Claude Code le asignó una sesión (su <pid>.json)."""
+    """The Claude Code daemon and its helper processes are not sessions; a standby process only
+    counts once Claude Code has assigned it a session (its <pid>.json)."""
     claude = tmp_path / "bin" / "claude"
     claude.unlink()
-    claude.symlink_to("/bin/bash")   # comm «claude» y argv intacto (yes lo reescribe)
+    claude.symlink_to("/bin/bash")   # comm "claude" and argv intact (yes rewrites it)
     procs = {k: subprocess.Popen([str(claude), "-c", "sleep 30; :", *a], cwd=str(cli.project))
              for k, a in {"daemon": ["daemon", "run"], "pty": ["bg-pty-host", "--bg-pty-host", "x.sock"],
                           "spare": ["bg-spare", "--bg-spare", "a.sock"], "job": ["bg-spare", "--bg-spare", "b.sock"],
@@ -442,7 +442,7 @@ def test_session_end_libera_solo_su_instancia(cli):
     assert wait_for(lambda: na not in cli.instances() and not (cli.data / na).exists()
                     and na not in cli.port_entries(), 30)
     assert not proxy_alive(pa)
-    # La otra sesión sigue viva: conserva instancia, perfil y puerto
+    # The other session is still alive: keeps instance, profile and port
     assert nb in cli.instances()
     assert (cli.data / nb).is_dir()
     assert nb in cli.port_entries()
@@ -475,8 +475,8 @@ def test_status_recoge_perfil_y_puerto_sin_instancia(cli):
 
 
 def test_eleccion_de_navegador(cli):
-    """Sin elección y con varios instalados se pide elegir (recomendando uno que no sea el habitual);
-    con uno solo se usa ese; una elección que ya no está instalada vuelve a pedir elegir."""
+    """With no choice and several installed, asks to choose (recommending one that isn't the usual one);
+    with only one, that one is used; a choice that is no longer installed asks again."""
     cli.env.pop("BROWSER_HANDLER")
     cli.env.update(BROWSER_HANDLER_INSTALLED="chrome brave", BROWSER_HANDLER_HABITUAL="chrome")
     r = cli.run("start")

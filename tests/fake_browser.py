@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-# Imita Chrome con --remote-debugging-pipe: lee del fd 3, escribe al fd 4.
-# Mensajes JSON terminados en \0. Ignora cualquier argv.
+# Mimics Chrome with --remote-debugging-pipe: reads from fd 3, writes to fd 4.
+# JSON messages terminated by \0. Ignores any argv.
 import json
 import os
 import sys
@@ -21,7 +21,7 @@ def send(msg):
 
 
 def visible(filt):
-    # Filtro por defecto de Chrome: sin "tab" ni "browser"; [{}] = todos
+    # Chrome's default filter: no "tab" or "browser"; [{}] = all
     return targets if filt == [{}] else [t for t in targets if t["type"] not in ("tab", "browser")]
 
 
@@ -44,12 +44,12 @@ def handle(cmd):
     elif method == "Target.setAutoAttach":
         auto_attach = bool(params.get("autoAttach"))
     elif method == "Target.createTarget":
-        # Como Chrome con auto-attach: attachedToTarget llega antes que la respuesta
+        # Like Chrome with auto-attach: attachedToTarget arrives before the response
         target_count += 1
         tid = "NT-%d" % target_count
         result = {"targetId": tid}
         targets.append({"targetId": tid, "type": "page", "title": "", "url": params.get("url", "")})
-        # Como Chrome: cada pestaña tiene además un target "tab" que la contiene
+        # Like Chrome: each tab also has a "tab" target that contains it
         targets.append({"targetId": "TAB-%d" % target_count, "type": "tab", "title": "", "url": params.get("url", "")})
         if auto_attach:
             attach_count += 1
@@ -64,7 +64,7 @@ def handle(cmd):
     elif method == "Target.getTargets":
         result = {"targetInfos": visible(params.get("filter"))}
     elif method == "Target.setDiscoverTargets":
-        # Como Chrome: en la misma conexión solo la primera activación anuncia los targets existentes
+        # Like Chrome: on the same connection only the first activation announces existing targets
         if params.get("discover") and not discovering:
             for t in visible(params.get("filter")):
                 send({"method": "Target.targetCreated", "params": {"targetInfo": t}})

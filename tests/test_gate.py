@@ -91,7 +91,7 @@ def test_whitelist_relee_tras_edicion_externa(wl, state_dir):
     st = p.stat()
     os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
     assert wl.allows("Page.navigate")
-    # otra instancia ve lo añadido por esta
+    # another instance sees what this one added
     other = Whitelist(p, SEED)
     wl.add("Input.dispatchKeyEvent")
     assert other.allows("Input.dispatchKeyEvent")
@@ -101,7 +101,7 @@ def test_whitelist_ttl_escritura_5d_sensibles_1d_y_criticos_no_persistibles(stat
     now = [1_700_000_000]
     w = Whitelist(state_dir / "whitelist", SEED, now_fn=lambda: now[0])
 
-    # Críticos dependientes de parámetro (permisos, archivos, TLS): nunca se persisten
+    # Parameter-dependent critical ones (permissions, files, TLS): never persisted
     for m in (
         "Browser.grantPermissions",
         "Browser.setPermission",
@@ -113,7 +113,7 @@ def test_whitelist_ttl_escritura_5d_sensibles_1d_y_criticos_no_persistibles(stat
             w.add(m)
         assert not w.allows(m)
 
-    # En el Gate, responder "A" a un método no persistible aprueba esta llamada pero vuelve a preguntar en la siguiente
+    # In the Gate, answering "A" to a non-persistable method approves this call but asks again on the next one
     monkeypatch.setenv("FAKE_ANSWER", "A")
     g = make_gate(w, log, state_dir)
     assert asyncio.run(g.check(1, "Browser.grantPermissions", {"permissions": ["notifications"]})) is None
@@ -121,7 +121,7 @@ def test_whitelist_ttl_escritura_5d_sensibles_1d_y_criticos_no_persistibles(stat
     assert asyncio.run(g.check(1, "Browser.grantPermissions", {"permissions": ["videoCapture"]})) is None
     assert approver_calls(approver_log) == ["Browser.grantPermissions", "Browser.grantPermissions"]
 
-    # Sensibles específicos (TTL estricto: 1 día)
+    # Specific sensitive ones (strict TTL: 1 day)
     for m in (
         "Network.getCookies",
         "Fetch.enable",
@@ -129,20 +129,20 @@ def test_whitelist_ttl_escritura_5d_sensibles_1d_y_criticos_no_persistibles(stat
         "Emulation.setGeolocationOverride",
     ):
         w.add(m)
-    # Escritura estándar (TTL: 5 días)
+    # Standard write (TTL: 5 days)
     w.add("Page.navigate")
     w.add("Input.dispatch*")
-    # Lectura segura / comodín de lectura (sin TTL)
+    # Safe read / read wildcard (no TTL)
     w.add("Network.get*")
     w.add("DOM.getAttributes")
 
-    # Justo antes de 1 día están activos los de 1d y 5d
+    # Just before 1 day, the 1d and 5d ones are active
     now[0] += 86400 - 1
     assert w.allows("Network.getCookies")
     assert w.allows("Fetch.enable")
     assert w.allows("Page.navigate")
 
-    # Al cumplirse 1 día caducan los sensibles (1d), pero escritura (5d) sigue viva
+    # At 1 day the sensitive ones (1d) expire, but write (5d) stays alive
     now[0] += 1
     for m in (
         "Network.getCookies",
@@ -156,12 +156,12 @@ def test_whitelist_ttl_escritura_5d_sensibles_1d_y_criticos_no_persistibles(stat
     assert w.allows("Network.getResponseBody")
     assert w.allows("DOM.getAttributes")
 
-    # Justo antes de los 5 días desde el alta siguen activos los de escritura estándar
+    # Just before 5 days since being added, standard write ones are still active
     now[0] += 4 * 86400 - 1
     assert w.allows("Page.navigate")
     assert w.allows("Input.dispatchMouseEvent")
 
-    # A los 5 días exactos caducan los de escritura, pero lectura y semilla permanecen
+    # At exactly 5 days write ones expire, but read and seed remain
     now[0] += 1
     assert not w.allows("Page.navigate")
     assert not w.allows("Input.dispatchMouseEvent")
@@ -178,7 +178,7 @@ def test_whitelist_ttl_migra_desde_actions_jsonl(state_dir):
         json.dumps({"ts": "2026-10-06T12:00:00+02:00", "method": "Page.navigate", "decision": "A"}) + "\n"
         + json.dumps({"ts": "2026-10-12T12:00:00+02:00", "method": "Runtime.evaluate", "decision": "A"}) + "\n"
     )
-    # 2026-10-14T12:00:00+02:00 -> Page.navigate (8 días) caducado; Runtime.evaluate (2 días) sigue vivo
+    # 2026-10-14T12:00:00+02:00 -> Page.navigate (8 days) expired; Runtime.evaluate (2 days) still alive
     from datetime import datetime
     now_ts = int(datetime.fromisoformat("2026-10-14T12:00:00+02:00").timestamp())
     w = Whitelist(p, SEED, now_fn=lambda: now_ts)

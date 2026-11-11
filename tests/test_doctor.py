@@ -21,7 +21,7 @@ class DoctorEnv(Env):
         self.env["FAKE_LAUNCHCTL_LOG"] = str(self.launchctl_log)
         self.fake("launchctl", 'echo "$*" >> "$FAKE_LAUNCHCTL_LOG"\n'
                   'printf \'{\\n\\t"PID" = 4242;\\n\\t"Label" = "%s";\\n};\\n\' "$2"\nexit 0\n')
-        # ~/.claude.json falso con el servidor registrado en el proyecto (scope local)
+        # Fake ~/.claude.json with the server registered in the project (local scope)
         self.claude_json = tmp_path / "claude.json"
         self.env["BROWSER_HANDLER_CLAUDE_JSON"] = str(self.claude_json)
         self.register({"browser-handler": {"command": str(CLI), "args": ["mcp-serve"]}})
@@ -62,7 +62,7 @@ def test_todo_ok(cli):
     oks = "\n".join(lines(r, "OK"))
     for que in ("browser", "npx", "proxy", "/json/version", "paused", "pending", "MCP", "icon"):
         assert que in oks, (que, r.stdout)
-    # Sin `claude mcp …`: podría lanzar mcp-serve
+    # No `claude mcp …`: it could launch mcp-serve
     assert not cli.claude_log.exists()
     assert f"list {LABEL}" in cli.launchctl_log.read_text()
 
@@ -72,7 +72,7 @@ def test_proxy_caido_falla_con_accion(cli):
     assert r.returncode == 1
     falla = lines(r, "FAIL")
     assert any("proxy" in l and "→" in l and "browser-handler start chrome" in l for l in falla), r.stdout
-    # Solo lectura: no deja nada en el estado
+    # Read-only: leaves nothing in the state
     assert list(cli.state.iterdir()) == []
 
 
@@ -88,7 +88,7 @@ def test_instancia_explicita(cli):
 
 
 def test_instancia_de_la_sesion(cli):
-    # El que invoca (pytest) cuenta como agente: elige <navegador>.s<pid> si está en marcha
+    # The caller (pytest) counts as the agent: picks <browser>.s<pid> if running
     me = os.getpid()
     cli.run("start", "--profile", f"s{me}", check=True)
     r = cli.doctor(env={"BROWSER_HANDLER_TEST_AGENT": str(me)})
@@ -147,13 +147,13 @@ def test_mcp_registro_leido_de_los_ficheros(cli):
     r = cli.doctor()
     assert r.returncode == 1
     assert any("MCP" in l and "browser-handler mcp on" in l for l in lines(r, "FAIL")), r.stdout
-    # Servidor con instancia explícita en .mcp.json del proyecto: OK con su nombre
+    # Server with an explicit instance in the project's .mcp.json: OK with its name
     (cli.project / ".mcp.json").write_text(json.dumps({"mcpServers": {"browser-handler-chrome-admin": {}}}))
     r = cli.doctor()
     assert r.returncode == 0, r.stdout
     assert any("MCP browser-handler-chrome-admin" in l for l in lines(r, "OK")), r.stdout
     (cli.project / ".mcp.json").unlink()
-    # ~/.claude.json ausente o ilegible: AVISO, no FALLA
+    # ~/.claude.json missing or unreadable: WARN, not FAIL
     cli.claude_json.unlink()
     r = cli.doctor()
     assert r.returncode == 0, r.stdout

@@ -16,7 +16,7 @@ def _read_msg(fd):
 
 
 def test_fake_browser_get_version():
-    # Pipes: el hijo lee de su fd 3 y escribe a su fd 4
+    # Pipes: the child reads from its fd 3 and writes to its fd 4
     to_r, to_w = os.pipe()
     from_r, from_w = os.pipe()
     def _fds():

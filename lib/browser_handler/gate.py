@@ -1,4 +1,4 @@
-"""Gating de comandos CDP: whitelist, aprobación humana y log de acciones."""
+"""CDP command gating: whitelist, human approval and action log."""
 import asyncio
 import json
 import os
@@ -11,8 +11,8 @@ from pathlib import Path
 
 METHOD_RE = re.compile(r"^[A-Z][A-Za-z]+\.[A-Za-z]+\*?$")
 TTL_RE = re.compile(r"^#\s*ttl\s+(\S+)\s+(\d+)\s*$")
-WRITE_TTL = 5 * 86400   # 5 días: escritura e interacción general
-STRICT_TTL = 1 * 86400  # 1 día: cookies/storage, intercepción Fetch, dispositivos, GPS
+WRITE_TTL = 5 * 86400   # 5 days: writes and general interaction
+STRICT_TTL = 1 * 86400  # 1 day: cookies/storage, Fetch interception, devices, GPS
 
 NEVER_WHITELIST = {
     "Browser.grantPermissions",
@@ -106,7 +106,7 @@ class Whitelist:
         return times
 
     def _reload(self):
-        # Relee si cambió en disco o si venció algún método con TTL
+        # Reload if it changed on disk or a TTL method expired
         now = int(self._now())
         st = self.path.stat()
         stamp = (st.st_mtime_ns, st.st_size)
@@ -246,7 +246,7 @@ class Gate:
         self.paused_path = Path(paused_path)
         self.timeout = timeout
         self._lock = asyncio.Lock()
-        self._open = {}  # método -> (Future, desde)
+        self._open = {}  # method -> (Future, since)
 
     @property
     def pending(self):
@@ -259,7 +259,7 @@ class Gate:
         elif self.whitelist.allows(method):
             decision = "whitelist"
         else:
-            # Deja rastro al llegar: si el cliente se va mientras espera, queda "cancelled"
+            # Log on arrival: if the client leaves while waiting, it stays "cancelled"
             self.log.write(self.instance, client, method, params, "requested", 0)
             try:
                 decision = await self._ask(method, params)
@@ -272,14 +272,14 @@ class Gate:
         return REASONS.get(decision)
 
     async def _ask(self, method, params):
-        # Si ya hay consulta abierta para este método, comparte su respuesta
+        # If a prompt is already open for this method, share its answer
         if method in self._open:
             return await asyncio.shield(self._open[method][0])
         fut = asyncio.get_running_loop().create_future()
         self._open[method] = (fut, datetime.now().astimezone().isoformat(timespec="seconds"))
         try:
             async with self._lock:
-                # Un A anterior pudo meterlo en la whitelist mientras esperábamos turno
+                # An earlier A may have added it to the whitelist while we waited our turn
                 if self.whitelist.allows(method):
                     decision = "whitelist"
                 else:
@@ -320,12 +320,12 @@ class Gate:
             try:
                 self.whitelist.add(method)
             except ValueError:
-                pass  # nombre de método raro: se aprueba esta vez, no se persiste
+                pass  # odd method name: approved this time, not persisted
         return answer
 
     @staticmethod
     def _kill(proc):
-        # Mata el grupo entero: el aprobador puede tener hijos (osascript, sleep)
+        # Kill the whole group: the approver may have children (osascript, sleep)
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):

@@ -1,4 +1,4 @@
-"""Lógica pura del icono (title_for, menu_model): se carga el módulo sin PyObjC."""
+"""Pure logic of the icon (title_for, menu_model): the module is loaded without PyObjC."""
 import importlib.machinery
 import importlib.util
 import sys
@@ -10,7 +10,7 @@ from conftest import REPO
 
 @pytest.fixture
 def mb(monkeypatch, state_dir):
-    # Sin AppKit: los imports de PyObjC fallan y el módulo carga solo la lógica pura
+    # No AppKit: PyObjC imports fail and the module loads only the pure logic
     for m in ("objc", "AppKit", "Foundation"):
         monkeypatch.setitem(sys.modules, m, None)
     path = str(REPO / "bin" / "browser-handler-menubar")
@@ -42,7 +42,7 @@ def titles(items):
 
 
 def find(items, prefix):
-    """Primer item cuyo título empieza por prefix: en el menú y, si no, dentro de los submenús."""
+    """First item whose title starts with prefix: in the menu and, failing that, inside submenus."""
     flat, todo = [], list(items)
     while todo:
         i = todo.pop(0)
@@ -56,7 +56,7 @@ def more(items):
     return titles(find(items, "More")["sub"])
 
 
-# --- barra
+# --- bar
 
 def test_title_sin_estado(mb):
     assert mb.title_for(None) == ("questionmark.circle", "", True)
@@ -102,7 +102,7 @@ def test_pending_count(mb):
     assert mb.pending_count(state()) == 0
 
 
-# --- menú
+# --- menu
 
 def test_menu_sin_estado(mb):
     items = mb.menu_model(None)
@@ -131,7 +131,7 @@ def test_menu_instancias_con_detener(mb):
     assert a["enabled"] and [(x["title"], x["action"], x["arg"]) for x in a["sub"]] == [
         ("Stop", "stop:", "chrome.admin")]
     assert find(items, "chrome · ")["title"] == "chrome · :9222 · 3 tabs"
-    # Iniciar solo ofrece los navegadores cuya instancia por defecto no está en marcha
+    # Start only offers browsers whose default instance isn't running
     assert [x["arg"] for x in find(items, "Start")["sub"]] == ["brave"]
 
 
@@ -186,8 +186,8 @@ def test_menu_pestanas_de_la_instancia(mb):
 
 
 def test_menu_solo_sesiones_con_navegador(mb):
-    """Arriba solo las instancias: con el nombre de su sesión (y color) o, sin sesión viva, su nombre.
-    Las sesiones sin navegador no se listan; el proyecto se omite si el nombre ya lo contiene; recorte a LABEL_MAX."""
+    """Only instances at the top: with their session name (and color) or, with no live session, their name.
+    Sessions without a browser aren't listed; the project is omitted if the name already contains it; truncated to LABEL_MAX."""
     s = state(instances=[dict(inst("brave.s42", 9226)), inst("brave.s7", 9228), inst("brave.s44", 9227)],
               sessions=[{"id": "y", "pid": 43, "cwd": "/tmp/otro", "name": "web"},
                         {"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": "green"},

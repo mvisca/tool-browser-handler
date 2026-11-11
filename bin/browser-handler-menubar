@@ -1,13 +1,13 @@
-"""Icono de browser-handler en la barra de menús de macOS (PyObjC). Lo arranca el LaunchAgent de install.sh.
+"""browser-handler icon in the macOS menu bar (PyObjC). Started by the LaunchAgent from install.sh.
 
-Barra:  icono atenuado = ningún puerto de depuración abierto · icono + " :9222 :9223" = instancias activas (puertos)
-        " ⏳N" = N comandos esperando aprobación · pausa + " PAUSED" = humano al control
-        triángulo + "EXPOSED" = algún navegador escucha fuera de loopback (propio o ajeno; prioridad máxima)
-Menú:   una fila por instancia (submenú Stop), otros navegadores con puerto abierto, sesiones de Claude Code,
-        perfiles guardados, Start (instancia por defecto de cada navegador), Pause / Resume the model
-        (sin confirmación: es la vía humana), Clean profiles (submenú de confirmación), View actions, View log, Quit icon.
-Fuente única de verdad: `browser-handler status --json`, consultado cada POLL segundos.
-La lógica (title_for, menu_model) es pura y se prueba sin PyObjC (tests/test_menubar.py).
+Bar:    dimmed icon = no debugging port open · icon + " :9222 :9223" = active instances (ports)
+        " ⏳N" = N commands awaiting approval · pause + " PAUSED" = human in control
+        triangle + "EXPOSED" = some browser listens outside loopback (ours or foreign; top priority)
+Menu:   one row per instance (Stop submenu), other browsers with an open port, Claude Code sessions,
+        saved profiles, Start (default instance of each browser), Pause / Resume the model
+        (no confirmation: it is the human path), Clean profiles (confirmation submenu), View actions, View log, Quit icon.
+Single source of truth: `browser-handler status --json`, polled every POLL seconds.
+The logic (title_for, menu_model) is pure and tested without PyObjC (tests/test_menubar.py).
 """
 import json
 import os
@@ -30,7 +30,7 @@ except ImportError:
 
 CLI = str(Path(__file__).resolve().parent / "browser-handler")
 POLL = 2.0
-FAILS_MAX = 3                 # lecturas de estado fallidas seguidas antes de mostrar «?»
+FAILS_MAX = 3                 # consecutive failed status reads before showing "?"
 
 
 def state_dir():
@@ -42,7 +42,7 @@ def actions_file():
 
 
 def latest_log():
-    """Log más reciente: <instancia>.browser.log o el browser.log de la versión anterior."""
+    """Most recent log: <instance>.browser.log or the browser.log from the previous version."""
     logs = [p for p in [*state_dir().glob("*.browser.log"), state_dir() / "browser.log"] if p.exists()]
     return max(logs, key=lambda p: p.stat().st_mtime) if logs else None
 
@@ -55,7 +55,7 @@ def read_status():
         return None
 
 
-# --- lógica pura
+# --- pure logic
 
 def pending_count(s):
     return sum(len(i.get("pending") or []) for i in s.get("instances", []))
@@ -67,7 +67,7 @@ def plural(n, word, many=None):
 
 
 def title_for(s):
-    """(símbolo SF, título, atenuado) de la barra."""
+    """(SF symbol, title, dimmed) for the bar."""
     if s is None:
         return "questionmark.circle", "", True
     insts, others = s.get("instances", []), s.get("others", [])
@@ -93,12 +93,12 @@ SEP = "-"
 
 
 def dot(color):
-    """Prefijo con el color de la sesión de Claude Code (/color); el punto se pinta en AppKit."""
+    """Prefix with the Claude Code session color (/color); the dot is painted in AppKit."""
     return "● " if color else ""
 
 
 def owner_pid(name):
-    """pid de la sesión dueña de una instancia o perfil de sesión (<navegador>.s<pid>), o None."""
+    """pid of the session owning a session instance or profile (<browser>.s<pid>), or None."""
     head, sep, pid = name.rpartition(".s")
     return int(pid) if sep and head and pid.isdigit() else None
 
@@ -108,8 +108,8 @@ def with_pending(t, i):
     return t + (f" · {n} pending" if n else "")
 
 
-LABEL_MAX = 28   # caracteres del nombre de sesión o instancia en el menú
-TAB_MAX = 40     # caracteres del título de una pestaña
+LABEL_MAX = 28   # characters of the session or instance name in the menu
+TAB_MAX = 40     # characters of a tab title
 
 
 def clip(t, n):
@@ -118,7 +118,7 @@ def clip(t, n):
 
 
 def session_title(x, i):
-    """Sesión con navegador: nombre (y proyecto si el nombre no lo contiene), puerto y pestañas."""
+    """Session with a browser: name (and project if the name doesn't contain it), port and tabs."""
     project = Path(x["cwd"]).name or x["cwd"]
     name = x.get("name") or project
     label = name if project in name else f"{name} · {project}"
@@ -130,14 +130,14 @@ def instance_title(i):
 
 
 def tabs_menu(i):
-    """Pestañas de la instancia: elegir una la pone al frente en su navegador."""
+    """Instance tabs: picking one brings it to the front in its browser."""
     out = [item(clip(p.get("title") or p.get("url") or "(untitled)", TAB_MAX), "focus:",
                 (i["port"], p["id"], i.get("browser_pid"))) for p in i.get("pages") or []]
     return out + [SEP] if out else out
 
 
 def more_menu(s, insts):
-    """Lo de uso ocasional: arrancar a mano, navegador por defecto, limpiar perfiles, acciones, log y salir."""
+    """Occasional-use items: manual start, default browser, clean profiles, actions, log and quit."""
     m = []
     running = {i["name"] for i in insts}
     installed = s.get("installed", [])
@@ -165,7 +165,7 @@ def more_menu(s, insts):
 
 
 def menu_model(s, busy=False):
-    """Lista de items del menú: dicts de item() o SEP. Arriba solo lo esencial: sesiones con navegador y pausa."""
+    """List of menu items: item() dicts or SEP. Only the essentials on top: sessions with a browser and pause."""
     if s is None:
         return [item("browser-handler: could not read the state"), SEP, item("Exit", "quit:")]
     m = []
@@ -211,7 +211,7 @@ if objc is not None:
             NSWorkspace.sharedWorkspace().openURL_(NSURL.fileURLWithPath_(str(path)))
 
     def styled_info_title(title):
-        """Aplica color y jerarquía visual a filas informativas para evitar el gris ilegible de macOS."""
+        """Applies color and visual hierarchy to informational rows to avoid macOS's unreadable gray."""
         reg = NSFont.menuFontOfSize_(0.0)
         bold = NSFont.boldSystemFontOfSize_(reg.pointSize() if reg else 13.0)
         label = NSColor.labelColor()
@@ -245,7 +245,7 @@ if objc is not None:
                       "pink": "systemPinkColor", "cyan": "systemCyanColor"}
 
     def with_dot(title, styled, color):
-        """Pinta el ● inicial (tras la sangría) con el color de la sesión."""
+        """Paints the leading ● (after the indent) with the session color."""
         s = NSMutableAttributedString.alloc().initWithAttributedString_(styled)
         i, name = title.find("●"), SESSION_COLORS.get(color)
         if i != -1 and name:
@@ -259,7 +259,7 @@ if objc is not None:
             self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
             self.menu = NSMenu.alloc().init()
             self.menu.setAutoenablesItems_(False)
-            self.menu.setDelegate_(self)   # se rellena al abrirse: rehacerlo abierto retrasa los submenús
+            self.menu.setDelegate_(self)   # filled on open: rebuilding it while open delays the submenus
             self.item.setMenu_(self.menu)
             self.timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(POLL, self, "tick:", None, True)
             NSRunLoop.currentRunLoop().addTimer_forMode_(self.timer, NSRunLoopCommonModes)
@@ -268,7 +268,7 @@ if objc is not None:
 
         def tick_(self, _):
             state = read_status()
-            # Un fallo suelto (status lento con la Mac cargada) no pasa el icono a «?»: hacen falta FAILS_MAX
+            # A single failure (slow status on a loaded Mac) doesn't turn the icon to "?": it takes FAILS_MAX
             self.fails = 0 if state is not None else self.fails + 1
             if state is None and self.state is not None and self.fails < FAILS_MAX:
                 return
@@ -276,7 +276,7 @@ if objc is not None:
                 self.state = state
                 self.rebuild()
 
-        # --- acciones (el CLI puede tardar hasta 20 s en start: fuera del hilo principal)
+        # --- actions (the CLI can take up to 20 s on start: off the main thread)
         @objc.python_method
         def run_cli(self, *args):
             self.busy = True
@@ -317,7 +317,7 @@ if objc is not None:
             try:
                 urllib.request.urlopen(f"http://127.0.0.1:{port}/json/activate/{tid}", timeout=2).read()
             except OSError:
-                pass   # proxy anterior a /json/activate: al menos trae su ventana al frente
+                pass   # proxy older than /json/activate: at least bring its window to the front
             app = NSRunningApplication.runningApplicationWithProcessIdentifier_(bpid) if bpid else None
             if app:
                 app.activateWithOptions_(NSApplicationActivateAllWindows)
@@ -331,7 +331,7 @@ if objc is not None:
         def quit_(self, _):
             NSApplication.sharedApplication().terminate_(None)
 
-        # --- menú
+        # --- menu
         @objc.python_method
         def fill(self, menu, items):
             for x in items:
@@ -376,6 +376,6 @@ if __name__ == "__main__":
     if objc is None:
         sys.exit("browser-handler-menubar: PyObjC missing; run install.sh")
     app = NSApplication.sharedApplication()
-    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)   # sin icono en el Dock
+    app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)   # no Dock icon
     bar = Bar.alloc().init()
     app.run()

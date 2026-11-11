@@ -53,38 +53,38 @@ set -euo pipefail
 PORT_BASE="${BROWSER_HANDLER_PORT_BASE:-9222}"
 case "$PORT_BASE" in ""|*[!0-9]*) echo "browser-handler: invalid BROWSER_HANDLER_PORT_BASE" >&2; exit 1 ;; esac
 PORT=$PORT_BASE                  # chrome; brave +1, chromium +2
-EXTRA_FIRST=$((PORT_BASE + 3))   # instancias extra
+EXTRA_FIRST=$((PORT_BASE + 3))   # extra instances
 PORT_LAST=$((PORT_BASE + 9))
 DATA="${BROWSER_HANDLER_DATA_DIR:-$HOME/.local/share/browser-handler}"
 STATE_DIR="${BROWSER_HANDLER_STATE_DIR:-$HOME/.local/state/browser-handler}"
-INST_DIR="$STATE_DIR/instances"  # <nombre>.json, lo escribe el proxy cuando está listo
-PIDFILE="$STATE_DIR/pid"          # versión anterior: "<pid> <navegador>" (solo para migrar)
+INST_DIR="$STATE_DIR/instances"  # <name>.json, written by the proxy when ready
+PIDFILE="$STATE_DIR/pid"          # previous version: "<pid> <browser>" (only for migration)
 DEFAULT_FILE="$STATE_DIR/browser"
-LOG="$STATE_DIR/browser.log"      # versión anterior
+LOG="$STATE_DIR/browser.log"      # previous version
 PAUSED="$STATE_DIR/paused"
 WHITELIST="$STATE_DIR/whitelist"
-PORTS_FILE="$STATE_DIR/ports"     # "<instancia> <puerto>" por línea
+PORTS_FILE="$STATE_DIR/ports"     # "<instance> <port>" per line
 ACTIONS="$STATE_DIR/actions.jsonl"
-SESSIONS="$STATE_DIR/sessions"   # un fichero por sesión de Claude Code: "<pid de claude> <cwd>"
-REAP_GRACE=5                     # s de espera tras la última sesión (cubre un reinicio rápido)
+SESSIONS="$STATE_DIR/sessions"   # one file per Claude Code session: "<claude pid> <cwd>"
+REAP_GRACE=5                     # s to wait after the last session (covers a quick restart)
 BROWSERS="chrome brave chromium"
-METHOD_RE='^[A-Z][A-Za-z]+\.[A-Za-z]+\*?$'   # la misma que gate.py
+METHOD_RE='^[A-Z][A-Za-z]+\.[A-Za-z]+\*?$'   # same as gate.py
 PROFILE_RE='^[a-z0-9][a-z0-9_-]*$'
 INST_RE='^(chrome|brave|chromium)(\.[a-z0-9][a-z0-9_-]*)?$'
-SESSION_RE='^(chrome|brave|chromium)\.s[0-9]+$'   # instancia efímera de una sesión de agente
+SESSION_RE='^(chrome|brave|chromium)\.s[0-9]+$'   # ephemeral instance of an agent session
 CDM_VERSION="${BROWSER_HANDLER_MCP_VERSION:-1.11.0}"
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
 PY="$REPO/.venv/bin/python"
-MENUBAR_LABEL="io.github.mvisca.browser-handler-menubar"   # el de install.sh
-READ_ONLY=""                     # doctor: instances() no borra ficheros huérfanos
+MENUBAR_LABEL="io.github.mvisca.browser-handler-menubar"   # the one from install.sh
+READ_ONLY=""                     # doctor: instances() does not delete orphan files
 CLAUDE_JSON="${BROWSER_HANDLER_CLAUDE_JSON:-$HOME/.claude.json}"
-CLAUDE_SESSIONS="${BROWSER_HANDLER_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"   # <pid>.json de cada sesión viva
-LOG_DAYS=3                       # los logs de instancias paradas se borran tras estos días
+CLAUDE_SESSIONS="${BROWSER_HANDLER_CLAUDE_SESSIONS:-$HOME/.claude/sessions}"   # <pid>.json of each live session
+LOG_DAYS=3                       # logs of stopped instances are deleted after this many days
 
 say() { echo "browser-handler: $*"; }
 die() { echo "browser-handler: $*" >&2; exit 1; }
 
-# Binario de un navegador: app de macOS en /Applications o ~/Applications, si no un comando en PATH (Linux).
+# Browser binary: macOS app in /Applications or ~/Applications, otherwise a command in PATH (Linux).
 bin_of() {
   local app cmds a c
   case "$1" in
@@ -105,7 +105,7 @@ installed_browsers() {
   echo "$out"
 }
 saved_browser() { echo "${BROWSER_HANDLER:-$(cat "$DEFAULT_FILE" 2>/dev/null || true)}"; }
-# El elegido por el usuario (use) si sigue instalado; sin elección, el único instalado. Si no, falla: hay que elegir.
+# The one chosen by the user (use) if still installed; with no choice, the only one installed. Otherwise fails: must choose.
 default_browser() {
   local b inst
   inst=" $(installed_browsers) "
@@ -118,7 +118,7 @@ default_browser() {
   [ $# -eq 1 ] && { echo "$1"; return 0; }
   return 1
 }
-# Navegador habitual del usuario (el que abre los enlaces): chrome, brave, chromium, other o vacío.
+# User's usual browser (the one that opens links): chrome, brave, chromium, other or empty.
 habitual_browser() {
   local id=""
   if [ -n "${BROWSER_HANDLER_HABITUAL+x}" ]; then echo "$BROWSER_HANDLER_HABITUAL"; return 0; fi   # tests
@@ -136,7 +136,7 @@ habitual_browser() {
     *) echo other ;;
   esac
 }
-# Recomendado: uno instalado que no sea el habitual (el perfil de desarrollo no se confunde con el personal).
+# Recommended: an installed one that is not the usual one (the dev profile is not confused with the personal one).
 recommended_browser() {
   local b inst hab
   inst=" $(installed_browsers) "; hab=$(habitual_browser)
@@ -147,7 +147,7 @@ recommended_browser() {
   [ $# -gt 0 ] && echo "$1"
   return 0
 }
-# Qué hacer cuando no hay navegador elegido; lo lee el agente (hook de inicio, start, mcp-serve, doctor).
+# What to do when no browser is chosen; read by the agent (start hook, start, mcp-serve, doctor).
 choose_msg() {
   local inst rec hab saved note=""
   inst=$(installed_browsers)
@@ -166,11 +166,11 @@ choose_msg() {
 
 profile_of() { echo "$DATA/$1"; }
 
-# Campos de los ficheros de instancia (una línea de JSON escrita por el proxy).
+# Fields of the instance files (one JSON line written by the proxy).
 jstr() { sed -n "s/.*\"$2\": *\"\([^\"]*\)\".*/\1/p" "$1" | head -1; }
 jnum() { sed -n "s/.*\"$2\": *\([0-9][0-9]*\).*/\1/p" "$1" | head -1; }
 
-# "<nombre> <puerto> <pid proxy> <pid navegador>" por instancia viva; borra los ficheros huérfanos.
+# "<name> <port> <proxy pid> <browser pid>" per live instance; deletes orphan files.
 instances() {
   local f name pid can_ps=0
   ps -p $$ >/dev/null 2>&1 && can_ps=1
@@ -191,7 +191,7 @@ instances() {
 
 instance_line() { instances | awk -v n="$1" '$1 == n'; }
 
-# Versión anterior (un navegador sin proxy): "<pid> <navegador>" si sigue vivo con nuestro perfil.
+# Previous version (one browser without proxy): "<pid> <browser>" if still alive with our profile.
 legacy_own() {
   local pid b
   [ -f "$PIDFILE" ] && read -r pid b <"$PIDFILE" || return 1
@@ -212,7 +212,7 @@ legacy_stop() {
   rm -f "$PIDFILE"
 }
 
-# Procesos principales (sin --type=, que son helpers) lanzados con --remote-debugging-port.
+# Main processes (without --type=, which are helpers) launched with --remote-debugging-port.
 debug_pids() {
   ps -axww -o pid=,command= | grep -- '--remote-debugging-port' | grep -v -- '--type=' \
     | grep -v grep | awk '{print $1}' || true
@@ -220,7 +220,7 @@ debug_pids() {
 
 listen_addrs() { lsof -nP -a -p "$1" -iTCP -sTCP:LISTEN -Fn 2>/dev/null | sed -n 's/^n//p' || true; }
 
-# pid del proceso que escucha en el puerto (vacío si ninguno visible).
+# pid of the process listening on the port (empty if none visible).
 port_owner() { lsof -nP -t -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | head -1 || true; }
 
 is_loopback() {
@@ -234,11 +234,11 @@ json_str() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')";
 inst_browser() { echo "${1%%.*}"; }
 inst_profile() { case "$1" in *.*) echo "${1#*.}" ;; *) echo default ;; esac; }
 
-# Nombre de la sesión de Claude Code (/rename) del agente con ese pid; vacío si no hay
+# Name of the Claude Code session (/rename) of the agent with that pid; empty if none
 session_name_of() {
   sed -n 's/.*"name": *"\([^"]*\)".*/\1/p' "$CLAUDE_SESSIONS/$1.json" 2>/dev/null | head -1 || true
 }
-# Color de la sesión (/color): el último agent-color de su transcript (solo la cola: puede pesar cientos de MB)
+# Session color (/color): the last agent-color in its transcript (tail only: it can weigh hundreds of MB)
 session_color_of() {
   local f="$CLAUDE_SESSIONS/$1.json" sid cwd t
   [ -f "$f" ] || return 0
@@ -248,7 +248,7 @@ session_color_of() {
   [ -f "$t" ] || return 0
   tail -c 4000000 "$t" | grep -o '"agentColor":"[a-z]*"' | tail -1 | sed 's/.*:"\(.*\)"/\1/' || true
 }
-# Pestañas y aprobaciones pendientes de una instancia (vía su proxy).
+# Tabs and pending approvals of an instance (via its proxy).
 inst_pages() { curl -sf --max-time 1 "http://127.0.0.1:$1/json/list" || echo '[]'; }
 pages_count() { printf '%s' "$1" | grep -o '"type": *"page"' | grep -c . || true; }
 inst_tabs() { pages_count "$(inst_pages "$1")"; }
@@ -300,7 +300,7 @@ status() {
         "$port" "$pid" "${bpid:-null}" "$(pages_count "$pages")" "$pages" "$(inst_pending "$port")" "$(json_str "$sname")" \
         "$(json_str "$scolor")"
     done <<< "$insts"
-    # own: la instancia por defecto con el formato anterior (lo usa el icono)
+    # own: the default instance in the previous format (used by the icon)
     printf '],"own":'
     if [ -n "$own_line" ]; then
       read -r name port pid bpid <<< "$own_line"
@@ -374,7 +374,7 @@ status() {
   return 3
 }
 
-# --- registro de puertos
+# --- port registry
 
 fixed_port() {
   case "$1" in
@@ -391,7 +391,7 @@ append_port() {
   echo "$1 $2" >>"$PORTS_FILE"
 }
 
-# Crea el registro si falta y añade las reservas fijas que no estén.
+# Creates the registry if missing and adds the fixed reservations that are absent.
 ports_file() {
   local b
   mkdir -p "$STATE_DIR"
@@ -409,16 +409,16 @@ free_extra_ports() {
   done
 }
 
-# Exclusión entre arranques simultáneos al asignar (mkdir es atómico).
+# Mutual exclusion between simultaneous starts when assigning (mkdir is atomic).
 ports_lock() {
   local i
   mkdir -p "$STATE_DIR"
   for i in $(seq 1 50); do mkdir "$STATE_DIR/ports.lock" 2>/dev/null && return 0; sleep 0.1; done
-  rm -rf "$STATE_DIR/ports.lock"; mkdir "$STATE_DIR/ports.lock" 2>/dev/null || true   # cerrojo huérfano
+  rm -rf "$STATE_DIR/ports.lock"; mkdir "$STATE_DIR/ports.lock" 2>/dev/null || true   # orphan lock
 }
 ports_unlock() { rmdir "$STATE_DIR/ports.lock" 2>/dev/null || true; }
 
-# Puerto de una instancia; la primera vez una extra recibe el más bajo libre del registro (no de la máquina).
+# Port of an instance; the first time, an extra one gets the lowest free in the registry (not on the machine).
 assign_port() {
   local name="$1" p
   ports_lock
@@ -426,7 +426,7 @@ assign_port() {
   ports_file
   p=$(port_entry "$name")
   if [ -z "$p" ]; then
-    # Perfil existente sin entrada: el registro se perdió o se liberó; no reasignar en silencio
+    # Existing profile without entry: the registry was lost or released; don't reassign silently
     [ -d "$DATA/$name" ] && die "$name has no port in the registry ($PORTS_FILE) but its profile exists: assign one with browser-handler ports add $name <port> (free: $(free_extra_ports | tr '\n' ' ' | sed 's/ $//'))"
     p=$(free_extra_ports | head -1)
     [ -n "$p" ] || die "no free ports left for $name in $EXTRA_FIRST-$PORT_LAST (free one with browser-handler ports rm <instance>)"
@@ -435,7 +435,7 @@ assign_port() {
   echo "$p"
 }
 
-# Quita la entrada del registro (sin comprobar si está en marcha: quien llama ya la paró).
+# Removes the registry entry (without checking whether it is running: the caller already stopped it).
 release_port() {
   local tmp="$PORTS_FILE.tmp$$"
   [ -f "$PORTS_FILE" ] || return 0
@@ -445,7 +445,7 @@ release_port() {
   ports_unlock
 }
 
-# Puerto de una instancia de sesión: el más bajo libre; sin ninguno, error del contrato también al log.
+# Port of a session instance: the lowest free one; with none, contract error also to the log.
 session_port() {
   local name="$1" apid="$2" log="$3" p used msg
   ports_lock
@@ -467,26 +467,26 @@ session_port() {
   echo "$p"
 }
 
-# Cierra una instancia de sesión: la para, borra su perfil y libera su puerto.
+# Closes a session instance: stops it, deletes its profile and releases its port.
 drop_session() {
   if [ -n "$(instance_line "$1")" ]; then stop_one "$1" >/dev/null; fi
   rm -rf "${DATA:?}/$1"
   release_port "$1"
 }
 
-# Recoge las instancias de sesión (en marcha, con perfil o con puerto) cuyo agente ya no vive.
+# Reaps the session instances (running, with profile or with port) whose agent is no longer alive.
 gc_sessions() {
   local n pid
   for n in $( { instances | awk '{print $1}'; port_entries | awk '{print $1}'; ls "$DATA" 2>/dev/null || true; } \
       | grep -E "$SESSION_RE" | sort -u || true); do
     pid="${n##*.s}"
     kill -0 "$pid" 2>/dev/null && continue
-    ps -p "$pid" >/dev/null 2>&1 && continue   # vivo, de otro usuario
+    ps -p "$pid" >/dev/null 2>&1 && continue   # alive, another user's
     drop_session "$n"
   done
 }
 
-# Borra los logs de instancias que ya no corren, si llevan más de LOG_DAYS días sin escribirse.
+# Deletes logs of instances no longer running, if unwritten for more than LOG_DAYS days.
 prune_logs() {
   local f n live
   live=" $(instances | awk '{printf "%s ", $1}')"
@@ -560,13 +560,13 @@ start() {
   [ -n "$bin" ] && [ -x "$bin" ] || die "$b is not installed"
   [ -x "$PY" ] || die "$PY missing (run install.sh)"
   port=$(assign_port "$name")
-  # Sin plan B: si el puerto de la instancia está ocupado, no se prueba otro
+  # No plan B: if the instance's port is taken, no other is tried
   owner=$(port_owner "$port")
   [ -z "$owner" ] || die "port $port of $name in use by $(proc_name "$owner") (pid $owner)"
   profile=$(profile_of "$name")
   mkdir -p "$profile" "$INST_DIR"
   log="$STATE_DIR/$name.proxy.log"
-  # El proxy lanza el navegador con --remote-debugging-pipe y sirve CDP solo en 127.0.0.1:$port.
+  # The proxy launches the browser with --remote-debugging-pipe and serves CDP only on 127.0.0.1:$port.
   nohup "$PY" "$REPO/bin/browser-handler-proxy" --instance "$name" --port "$port" \
     --browser-bin "$bin" --profile-dir "$profile" \
     ${BROWSER_HANDLER_BROWSER_ARGS:+-- $BROWSER_HANDLER_BROWSER_ARGS} >>"$log" 2>&1 </dev/null &
@@ -579,7 +579,7 @@ start() {
   done
   if [ ! -f "$INST_DIR/$name.json" ]; then
     if ! kill -0 "$pid" 2>/dev/null && tail -n 3 "$log" | grep -q "port $port in use"; then
-      owner=$(port_owner "$port")   # otro lo tomó entre la comprobación y el arranque
+      owner=$(port_owner "$port")   # someone else took it between the check and the start
       die "port $port of $name in use by $([ -n "$owner" ] && echo "$(proc_name "$owner") (pid $owner)" || echo "another process (unknown pid)")"
     fi
     kill -TERM "$pid" 2>/dev/null || true
@@ -590,7 +590,7 @@ start() {
   status || true
 }
 
-# SIGTERM al proxy (cierra él el navegador); 10 s de margen y luego SIGKILL a lo que quede.
+# SIGTERM to the proxy (it closes the browser); 10 s grace and then SIGKILL to whatever remains.
 stop_one() {
   local name="$1" f port pid bpid profile i
   f="$INST_DIR/$name.json"
@@ -603,7 +603,7 @@ stop_one() {
     kill -KILL "$pid" 2>/dev/null || true
     rm -f "$f"
   fi
-  # El navegador solo se mata si sigue siendo el nuestro (mismo perfil; evita PID reciclado)
+  # The browser is only killed if it is still ours (same profile; avoids a recycled PID)
   if [ -n "${bpid:-}" ] && [ -n "$profile" ] \
       && ps -p "$bpid" -ww -o command= 2>/dev/null | grep -qF -- "--user-data-dir=$profile"; then
     sleep 0.5
@@ -631,7 +631,7 @@ stop() {
   esac
 }
 
-# "<nombre> <KB>" por perfil guardado.
+# "<name> <KB>" per saved profile.
 profiles() {
   local d
   for d in "$DATA"/*/; do
@@ -656,7 +656,7 @@ clean() {
   done
 }
 
-# --- control humano: pausa, whitelist, acciones
+# --- human control: pause, whitelist, actions
 
 whitelist() {
   local action="${1:-list}" m="${2:-}"
@@ -709,10 +709,10 @@ for line in sys.stdin:
 '
 }
 
-# --- sesiones de Claude Code
+# --- Claude Code sessions
 hook_field() { printf '%s' "$2" | sed -n "s/.*\"$1\" *: *\"\([^\"]*\)\".*/\1/p" | head -1; }
 
-# Clasifica un proceso (comm + args): 'claude' o vacío (helper, daemon o no es agente).
+# Classifies a process (comm + args): 'claude' or empty (helper, daemon or not an agent).
 agent_type_of_cmd() {
   local comm args="${2:-}"
   comm=$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')
@@ -723,8 +723,8 @@ agent_type_of_cmd() {
   esac
 }
 
-# 'claude' si el pid es una sesión de Claude Code en marcha. Un proceso de reserva (--bg-spare) solo lo
-# es cuando ya tiene una sesión asignada (su <pid>.json en ~/.claude/sessions).
+# 'claude' if the pid is a running Claude Code session. A spare process (--bg-spare) only counts
+# once it has a session assigned (its <pid>.json in ~/.claude/sessions).
 agent_type_of_pid() {
   local pid=$1 comm args atype
   args=$(ps -p "$pid" -ww -o args= 2>/dev/null || true)
@@ -739,10 +739,10 @@ agent_type_of_pid() {
   return 0
 }
 
-# El proceso de Claude Code del que cuelga el hook (el hook corre bajo un shell hijo suyo).
-# Con "root" sigue subiendo y devuelve el agente más externo: un agente hijo (claude -p, background)
-# comparte la instancia de su ancestro raíz en lugar de abrir otro navegador.
-# Retorna: "<pid> claude"
+# The Claude Code process the hook hangs from (the hook runs under a child shell of it).
+# With "root" it keeps climbing and returns the outermost agent: a child agent (claude -p, background)
+# shares its root ancestor's instance instead of opening another browser.
+# Returns: "<pid> claude"
 agent_pid() {
   local p=$PPID i atype found="" max=8
   [ "${1:-}" = root ] && max=24
@@ -764,7 +764,7 @@ agent_pid() {
   echo "$found"
 }
 
-# "<id> <pid> <tipo> <cwd>" por sesión viva; borra las de procesos muertos y registra procesos claude activos sin fichero.
+# "<id> <pid> <type> <cwd>" per live session; deletes those of dead processes and registers active claude processes without a file.
 live_sessions() {
   local f base pid agent cwd atype seen=" " args ps_ok=0
   mkdir -p "$SESSIONS"
@@ -773,7 +773,7 @@ live_sessions() {
     [ -f "$f" ] || continue
     read -r pid agent cwd <"$f" || true
     [ -n "$pid" ] || { rm -f "$f"; continue; }
-    # Compatibilidad con formato antiguo "<pid> <cwd>"
+    # Compatibility with old format "<pid> <cwd>"
     if [ "$agent" != "claude" ]; then
       cwd="$agent${cwd:+ }$cwd"
       agent=""
@@ -841,7 +841,7 @@ session_start() {
   done
   echo "$apid $atype $cwd" >"$SESSIONS/$id"
   prune_logs
-  default_browser >/dev/null || say "$(choose_msg)"   # stdout del hook: contexto del agente
+  default_browser >/dev/null || say "$(choose_msg)"   # hook stdout: agent context
   return 0
 }
 
@@ -858,7 +858,7 @@ session_end() {
       fi
       ;;
   esac
-  [ "$(hook_field reason "$in")" = clear ] && return 0   # /clear abre otra sesión en el mismo proceso
+  [ "$(hook_field reason "$in")" = clear ] && return 0   # /clear opens another session in the same process
   mkdir -p "$STATE_DIR"
   if [ -z "$apid" ]; then
     read -r apid _ <<< "$(agent_pid || true)"
@@ -867,9 +867,9 @@ session_end() {
   disown $! 2>/dev/null || true
 }
 
-# Tras cerrarse una sesión: espera a que su proceso salga, cierra su instancia de sesión (y las de otros
-# agentes muertos) y, si no queda ninguna sesión ni ningún proceso `claude` activo, cierra todas
-# las instancias y borra todos los perfiles.
+# After a session closes: waits for its process to exit, closes its session instance (and those of other
+# dead agents) and, if no session nor any active `claude` process remains, closes all
+# instances and deletes all profiles.
 reap() {
   local ending="${1:-}" i
   ps -p $$ >/dev/null 2>&1 || return 0
@@ -904,7 +904,7 @@ list() {
   done
 }
 
-# Log del navegador: el de la instancia con actividad más reciente (o el de la versión anterior).
+# Browser log: the one of the instance with the most recent activity (or the previous version's).
 show_log() {
   local f
   f=$(ls -t "$STATE_DIR"/*.browser.log "$LOG" 2>/dev/null | head -1 || true)
@@ -912,7 +912,7 @@ show_log() {
   tail -n "${1:-40}" "$f"
 }
 
-# Registra mcp/browser-handler.mcp.json del repo: browser-handler mcp-serve [--instance N] con ruta absoluta.
+# Registers the repo's mcp/browser-handler.mcp.json: browser-handler mcp-serve [--instance N] with absolute path.
 mcp() {
   local action="" dir="" inst="" server=browser-handler port target json
   while [ $# -gt 0 ]; do
@@ -934,7 +934,7 @@ mcp() {
   cd "$dir"
   case "$action" in
     on)
-      # El puerto sale del registro: no hace falta la instancia en marcha
+      # The port comes from the registry: the instance needn't be running
       target="${inst:-$(default_browser || die "$(choose_msg)")}"
       ports_file
       port=$(port_entry "$target")
@@ -958,10 +958,10 @@ print(json.dumps(s))' "$REPO/mcp/browser-handler.mcp.json" "$REPO/bin/browser-ha
   esac
 }
 
-# Servidor MCP stdio (lo lanza Claude Code). stdout es el canal MCP: nada antes del exec.
+# Stdio MCP server (launched by Claude Code). stdout is the MCP channel: nothing before the exec.
 mcp_serve() {
   local inst="" name port log b prof pid_type apid="" atype
-  exec 3>&1 1>&2   # hasta el exec, todo lo que se escriba va a stderr
+  exec 3>&1 1>&2   # until the exec, everything written goes to stderr
   while [ $# -gt 0 ]; do
     case "$1" in
       --instance) [ $# -ge 2 ] || die "missing instance name"; inst="$2"; shift 2 ;;
@@ -996,7 +996,7 @@ mcp_serve() {
     port=$(port_entry "$name")
     [ -n "$port" ] || die "$name has no port in the registry ($PORTS_FILE): browser-handler ports add $name <port>"
   fi
-  # Sin esperar: chrome-devtools-mcp conecta al primer uso de una tool
+  # No waiting: chrome-devtools-mcp connects on first tool use
   if [ -z "$(instance_line "$name")" ]; then
     b=$(inst_browser "$name"); prof=$(inst_profile "$name")
     nohup "$0" start "$b" --profile "$prof" >>"$log" 2>&1 </dev/null 3>&- &
@@ -1006,7 +1006,7 @@ mcp_serve() {
   exec npx -y "chrome-devtools-mcp@$CDM_VERSION" --browserUrl "http://127.0.0.1:$port"
 }
 
-# Diagnóstico de solo lectura de una instancia: no escribe estado ni arranca, para o recoge nada.
+# Read-only diagnosis of an instance: does not write state, nor start, stop or reap anything.
 doctor() {
   local inst="" name b prof bin port line pid_type apid fails=0 ver st pend m since stale py launch mcp
   while [ $# -gt 0 ]; do
@@ -1081,7 +1081,7 @@ for p in d.get("pending", []):
     fi
   fi
 
-  # requested sin decisión posterior del mismo cliente y método (las pendientes ya salieron arriba)
+  # requested with no later decision from the same client and method (pending ones were already shown above)
   if [ -f "$ACTIONS" ]; then
     stale=$(tail -n 500 "$ACTIONS" | "$py" -c '
 import json, sys
@@ -1111,7 +1111,7 @@ for (_, m), ts in open_:
     done <<< "$stale"
   fi
 
-  # Lee la configuración a mano: `claude mcp get` puede lanzar mcp-serve para comprobar el servidor
+  # Reads the config by hand: `claude mcp get` may launch mcp-serve to check the server
   mcp=$(/usr/bin/python3 - "$CLAUDE_JSON" "$PWD" "$(pwd -P)" <<'PY2' 2>/dev/null || echo ilegible
 import json, sys
 cfg, cwds = sys.argv[1], sys.argv[2:]

@@ -1,7 +1,7 @@
-# Métodos CDP aprobados sin consultar. Uno por línea.
-# Comodín solo al final: Dominio.prefijo*
+# CDP methods approved without asking. One per line.
+# Wildcard only at the end: Domain.prefix*
 
-# Habilitar/deshabilitar dominios
+# Enable/disable domains
 Page.enable
 Page.disable
 Runtime.enable
@@ -19,7 +19,7 @@ Fetch.disable
 Security.enable
 Inspector.enable
 
-# Targets y sesiones
+# Targets and sessions
 Target.setDiscoverTargets
 Target.setAutoAttach
 Target.attachToTarget
@@ -30,7 +30,7 @@ Target.getBrowserContexts
 Browser.getVersion
 Runtime.runIfWaitingForDebugger
 
-# Lectura
+# Read
 Page.getFrameTree
 Page.setLifecycleEventsEnabled
 Page.getLayoutMetrics
@@ -47,8 +47,8 @@ Runtime.releaseObject
 Runtime.releaseObjectGroup
 Emulation.setFocusEmulationEnabled
 
-# Arranque de chrome-devtools-mcp al abrir o adjuntar una pestaña. Si alguno se deniega,
-# el MCP guarda el error y queda inutilizable hasta reconectar (/mcp): no deben pasar por el diálogo.
+# chrome-devtools-mcp startup when opening or attaching a tab. If any is denied,
+# the MCP keeps the error and stays unusable until reconnecting (/mcp): they must not go through the dialog.
 Audits.enable
 WebMCP.enable
 Profiler.enable
@@ -69,7 +69,7 @@ Target.getDevToolsTarget
 Network.setAttachDebugStack
 DOM.resolveNode
 Accessibility.queryAXTree
-# Imprescindibles para que el MCP funcione (riesgo medio/alto por sí solos, pero sin ellos no arranca):
-# contexto aislado y scripts de enlace propios de Puppeteer.
+# Required for the MCP to work (medium/high risk on their own, but it won't start without them):
+# isolated context and Puppeteer's own binding scripts.
 Page.createIsolatedWorld
 Page.addScriptToEvaluateOnNewDocument

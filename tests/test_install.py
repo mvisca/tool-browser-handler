@@ -21,7 +21,7 @@ def home(tmp_path):
 
 @pytest.fixture
 def settings(tmp_path, home):
-    # Ejemplo con un hook ajeno y un ask de gh; se escribe tal como lo dejaría el instalador.
+    # Example with a foreign hook and a gh ask; written just as the installer would leave it.
     p = tmp_path / "settings.json"
     d = {
         "model": "opus",
@@ -79,7 +79,7 @@ def test_remove_restaura(settings, home):
 
 
 def test_instalacion_relanza_el_icono(tmp_path, home, settings):
-    # Instalación completa con HOME falso y launchctl/uv/uname falsos en el PATH: nada toca el sistema real.
+    # Full install with a fake HOME and fake launchctl/uv/uname on PATH: nothing touches the real system.
     fake = tmp_path / "fakebin"
     fake.mkdir()
     log = tmp_path / "launchctl.log"
@@ -97,6 +97,6 @@ def test_instalacion_relanza_el_icono(tmp_path, home, settings):
     calls = log.read_text().splitlines()
     target = f"gui/{os.getuid()}/io.github.mvisca.browser-handler-menubar"
     assert f"kickstart -k {target}" in calls
-    # El kickstart va después de cargar el LaunchAgent.
+    # The kickstart comes after loading the LaunchAgent.
     boot = next(i for i, c in enumerate(calls) if c.startswith("bootstrap "))
     assert calls.index(f"kickstart -k {target}") > boot
