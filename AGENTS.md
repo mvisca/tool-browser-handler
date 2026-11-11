@@ -18,7 +18,7 @@ If a dependency from `requirements.txt` is missing:
 - Tests do not touch `~/.local/{share,state}/browser-handler`, `~/.claude` or `~/.claude.json`: use
   `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`, `BROWSER_HANDLER_CLAUDE_SETTINGS`,
   `BROWSER_HANDLER_CLAUDE_JSON` (the `~/.claude.json` read by `doctor`) and `BROWSER_HANDLER_CLAUDE_SESSIONS`
-  (the `~/.claude/sessions` from which `status` and the proxy get the session name). `BROWSER_HANDLER_TEST_AGENT="<pid> [<pid>…]"`
+  (the `~/.claude/sessions` from which `status` and the proxy get the session name). `BROWSER_HANDLER_INSTALLED` and `BROWSER_HANDLER_HABITUAL` fix the installed browsers and the user's habitual one. `BROWSER_HANDLER_TEST_AGENT="<pid> [<pid>…]"`
   makes only those pids count as agents (several = child agent under a root one) (session instances with a fake agent).
 
 ## Default quality gates

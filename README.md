@@ -63,8 +63,14 @@ browser-handler doctor [--instance N]             # read-only diagnostics (OK/FA
 browser-handler --help                            # full help
 ```
 
-Default browser: the one set with `use`; otherwise, the first installed in
-the order chrome → brave → chromium. Any Chromium-compatible binary can be
+Default browser: the one the user chose with `use` (or in the icon, "Navegador
+por defecto"), as long as it is still installed. With no choice and a single
+browser installed, that one is used. With several, the user chooses:
+`start`, `mcp-serve` and `doctor` fail with the installed browsers and a
+recommended one (one that is not the user's habitual browser, so the
+development profile is not mixed up with the personal one), and the
+session-start hook tells the agent so it can ask. After choosing, the MCP
+server is reconnected with `/mcp` or in the next session. Any Chromium-compatible binary can be
 used with `BROWSER_HANDLER_BIN=<path> browser-handler start <name>`.
 
 `status` exits with 0 (some instance active), 3 (stopped) or 2 (some

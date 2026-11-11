@@ -207,6 +207,15 @@ def test_menu_ver_acciones_y_log(mb, state_dir):
     assert mb.latest_log() == state_dir / "chrome.browser.log"
 
 
+def test_menu_elegir_navegador_por_defecto(mb):
+    items = mb.menu_model(state(default="", recommended="brave", habitual="chrome"))
+    sub = find(items, "Navegador por defecto: sin elegir")["sub"]
+    assert [(x["title"], x["action"], x["arg"]) for x in sub] == [
+        ("Chrome  (tu navegador habitual)", "use:", "chrome"), ("Brave  (recomendado)", "use:", "brave")]
+    sub = find(mb.menu_model(state(default="brave", recommended="brave")), "Navegador por defecto")["sub"]
+    assert sub[1]["title"] == "Brave  ✓  (recomendado)"
+
+
 def test_menu_sin_navegadores(mb):
     t = titles(mb.menu_model(state(installed=[], default="")))
     assert "Ningún navegador soportado instalado" in t

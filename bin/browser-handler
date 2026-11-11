@@ -37,7 +37,9 @@
 #   browser-handler session-end         la quita y cierra su instancia de sesión (perfil y puerto); si era
 #                                       la última (y no fue /clear): stop --all + clean, en segundo plano
 # Las instancias de sesión cuyo agente ya no vive se recogen en mcp-serve, start y status.
-# Navegadores: chrome · brave · chromium. Por defecto: el de `use`, si no el primero instalado en ese orden.
+# Navegadores: chrome · brave · chromium. Por defecto: el elegido con `use` si sigue instalado; sin elección, el
+#   único instalado. Si hay varios, hay que elegir: start, mcp-serve y doctor fallan con los instalados y uno
+#   recomendado (no el habitual del usuario), y el hook de inicio de sesión se lo dice al agente.
 # Salida de status: 0 alguna instancia activa · 3 parado · 2 hay un puerto expuesto fuera de loopback.
 # Variables: BROWSER_HANDLER (navegador), BROWSER_HANDLER_BIN (binario explícito),
 #   BROWSER_HANDLER_STATE_DIR (~/.local/state/browser-handler), BROWSER_HANDLER_DATA_DIR (~/.local/share/browser-handler),
@@ -45,7 +47,8 @@
 #   BROWSER_HANDLER_PORT_BASE (solo tests: desplaza el rango 9222-9231),
 #   BROWSER_HANDLER_TEST_AGENT (solo tests: pid(s) que cuentan como agente, separados por espacio),
 #   BROWSER_HANDLER_CLAUDE_JSON (~/.claude.json; lo lee doctor),
-#   BROWSER_HANDLER_CLAUDE_SESSIONS (~/.claude/sessions: nombre de cada sesión; lo leen status y el proxy).
+#   BROWSER_HANDLER_CLAUDE_SESSIONS (~/.claude/sessions: nombre de cada sesión; lo leen status y el proxy),
+#   BROWSER_HANDLER_INSTALLED y BROWSER_HANDLER_HABITUAL (solo tests: navegadores instalados y el habitual).
 set -euo pipefail
 PORT_BASE="${BROWSER_HANDLER_PORT_BASE:-9222}"
 case "$PORT_BASE" in ""|*[!0-9]*) echo "browser-handler: BROWSER_HANDLER_PORT_BASE inválido" >&2; exit 1 ;; esac
@@ -95,12 +98,70 @@ bin_of() {
   return 1
 }
 
+installed_browsers() {
+  local b out=""
+  if [ -n "${BROWSER_HANDLER_INSTALLED+x}" ]; then echo "$BROWSER_HANDLER_INSTALLED"; return 0; fi   # tests
+  for b in $BROWSERS; do bin_of "$b" >/dev/null && out="$out${out:+ }$b"; done
+  echo "$out"
+}
+saved_browser() { echo "${BROWSER_HANDLER:-$(cat "$DEFAULT_FILE" 2>/dev/null || true)}"; }
+# El elegido por el usuario (use) si sigue instalado; sin elección, el único instalado. Si no, falla: hay que elegir.
 default_browser() {
-  local b
-  b="${BROWSER_HANDLER:-$(cat "$DEFAULT_FILE" 2>/dev/null || true)}"
-  [ -n "$b" ] && { echo "$b"; return 0; }
-  for b in $BROWSERS; do bin_of "$b" >/dev/null && { echo "$b"; return 0; }; done
+  local b inst
+  inst=" $(installed_browsers) "
+  b=$(saved_browser)
+  if [ -n "$b" ]; then
+    case "$inst" in *" $b "*) echo "$b"; return 0 ;; esac
+    return 1
+  fi
+  set -- $inst
+  [ $# -eq 1 ] && { echo "$1"; return 0; }
   return 1
+}
+# Navegador habitual del usuario (el que abre los enlaces): chrome, brave, chromium, other o vacío.
+habitual_browser() {
+  local id=""
+  if [ -n "${BROWSER_HANDLER_HABITUAL+x}" ]; then echo "$BROWSER_HANDLER_HABITUAL"; return 0; fi   # tests
+  case "$(uname)" in
+    Darwin) id=$(plutil -convert json -o - "$HOME/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist" \
+              2>/dev/null | tr '}' '\n' | grep '"LSHandlerURLScheme":"https"' \
+              | sed -n 's/.*"LSHandlerRoleAll":"\([^"]*\)".*/\1/p' | head -1 || true) ;;
+    *) id=$(xdg-settings get default-web-browser 2>/dev/null || true) ;;
+  esac
+  case "$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')" in
+    "") ;;
+    *chrome*) echo chrome ;;
+    *brave*) echo brave ;;
+    *chromium*) echo chromium ;;
+    *) echo other ;;
+  esac
+}
+# Recomendado: uno instalado que no sea el habitual (el perfil de desarrollo no se confunde con el personal).
+recommended_browser() {
+  local b inst hab
+  inst=" $(installed_browsers) "; hab=$(habitual_browser)
+  for b in chromium brave chrome; do
+    case "$inst" in *" $b "*) [ "$b" = "$hab" ] || { echo "$b"; return 0; } ;; esac
+  done
+  set -- $inst
+  [ $# -gt 0 ] && echo "$1"
+  return 0
+}
+# Qué hacer cuando no hay navegador elegido; lo lee el agente (hook de inicio, start, mcp-serve, doctor).
+choose_msg() {
+  local inst rec hab saved note=""
+  inst=$(installed_browsers)
+  if [ -z "$inst" ]; then
+    echo "no hay ningún navegador basado en Chromium instalado (Chrome, Brave o Chromium): instalar uno y elegirlo con browser-handler use <navegador>"
+    return 0
+  fi
+  rec=$(recommended_browser); hab=$(habitual_browser); saved=$(saved_browser)
+  case "$hab" in
+    ""|other) ;;
+    "$rec") note=" (es el habitual del usuario; el perfil de desarrollo va aparte)" ;;
+    *) note=" ($hab es el habitual del usuario: mejor no mezclarlo)" ;;
+  esac
+  echo "falta elegir el navegador de desarrollo${saved:+ ($saved ya no está instalado)}: preguntar al usuario y ejecutar browser-handler use <navegador> · instalados: $(echo $inst | sed 's/ /, /g') · recomendado: $rec$note"
 }
 
 profile_of() { echo "$DATA/$1"; }
@@ -221,10 +282,11 @@ status() {
   done
 
   if [ "$fmt" = json ]; then
-    printf '{"port":%s,"default":%s,"exposed":%s,"paused":%s,"installed":[' "$PORT" "$(json_str "$def")" \
+    printf '{"port":%s,"default":%s,"recommended":%s,"habitual":%s,"exposed":%s,"paused":%s,"installed":[' "$PORT" \
+      "$(json_str "$def")" "$(json_str "$(recommended_browser)")" "$(json_str "$(habitual_browser)")" \
       "$([ $exposed = 1 ] && echo true || echo false)" "$([ -f "$PAUSED" ] && echo true || echo false)"
     first=1
-    for b in $BROWSERS; do bin_of "$b" >/dev/null || continue; [ $first = 1 ] || printf ','; first=0; json_str "$b"; done
+    for b in $(installed_browsers); do [ $first = 1 ] || printf ','; first=0; json_str "$b"; done
     printf '],"instances":['
     first=1
     while read -r name port pid bpid; do
@@ -290,7 +352,7 @@ status() {
         [ "$npend" = 0 ] || printf '%s' "$pending" | grep -o '"method": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/    esperando aprobación: \1/'
       done <<< "$insts"
     else
-      say "parado (por defecto: ${def:-ninguno instalado})"
+      say "parado (por defecto: ${def:-sin elegir})"
     fi
     [ -f "$PAUSED" ] && echo "  PAUSADO (humano al control)"
     while read -r pid kind a name; do
@@ -487,7 +549,7 @@ start() {
       *) [ -z "$b" ] || die "uso: browser-handler start [navegador] [--profile P]"; b="$1"; shift ;;
     esac
   done
-  [ -n "$b" ] || b=$(default_browser) || die "no hay ningún navegador soportado instalado ($BROWSERS)"
+  [ -n "$b" ] || b=$(default_browser) || die "$(choose_msg)"
   case " $BROWSERS " in *" $b "*) ;; *) die "navegador desconocido: $b (opciones: $BROWSERS)" ;; esac
   printf '%s' "$prof" | grep -Eq "$PROFILE_RE" || die "perfil inválido: $prof (minúsculas, dígitos, _ y -)"
   if [ "$prof" = default ]; then name="$b"; else name="$b.$prof"; fi
@@ -779,6 +841,7 @@ session_start() {
   done
   echo "$apid $atype $cwd" >"$SESSIONS/$id"
   prune_logs
+  default_browser >/dev/null || say "$(choose_msg)"   # stdout del hook: contexto del agente
   return 0
 }
 
@@ -824,8 +887,11 @@ reap() {
 }
 
 use() {
-  if [ -z "${1:-}" ]; then say "por defecto: $(default_browser || echo ninguno instalado)"; return 0; fi
-  bin_of "$1" >/dev/null || die "$1 no está instalado o no es soportado (opciones: $BROWSERS)"
+  if [ -z "${1:-}" ]; then
+    say "por defecto: $(default_browser || echo sin elegir) · instalados: $(installed_browsers | sed 's/ /, /g') · recomendado: $(recommended_browser)"
+    return 0
+  fi
+  case " $(installed_browsers) " in *" $1 "*) ;; *) die "$1 no está instalado o no es soportado (instalados: $(installed_browsers))" ;; esac
   mkdir -p "$STATE_DIR"
   echo "$1" >"$DEFAULT_FILE"
   say "por defecto: $1"
@@ -869,7 +935,7 @@ mcp() {
   case "$action" in
     on)
       # El puerto sale del registro: no hace falta la instancia en marcha
-      target="${inst:-$(default_browser || echo chrome)}"
+      target="${inst:-$(default_browser || die "$(choose_msg)")}"
       ports_file
       port=$(port_entry "$target")
       [ -n "$port" ] || die "$target no tiene puerto en el registro (browser-handler start o ports add primero)"
@@ -910,7 +976,10 @@ mcp_serve() {
   mkdir -p "$STATE_DIR"
   gc_sessions >/dev/null 2>&1 || true
   if [ -z "$inst" ]; then
-    name="$(default_browser || echo chrome)"
+    if ! name=$(default_browser); then
+      echo "$(date '+%F %T') $(choose_msg)" >>"$STATE_DIR/mcp-serve.log"
+      die "$(choose_msg)"
+    fi
     if pid_type=$(agent_pid root); then
       read -r apid atype <<< "$pid_type"
       name="$name.s$apid"
@@ -952,7 +1021,11 @@ doctor() {
     printf '%s' "$inst" | grep -Eq "$INST_RE" || die "instancia inválida: $inst"
     name="$inst"
   else
-    name="$(default_browser || echo chrome)"
+    if ! name=$(default_browser); then
+      echo "browser-handler doctor"
+      echo "FALLA $(choose_msg)"
+      return 1
+    fi
     if pid_type=$(agent_pid root); then
       read -r apid _ <<< "$pid_type"
       [ -z "$(instance_line "$name.s$apid")" ] || name="$name.s$apid"

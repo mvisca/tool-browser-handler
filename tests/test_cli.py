@@ -75,6 +75,8 @@ class Env:
             "BROWSER_HANDLER_BIN": str(TESTS / "fake_browser.py"),
             "BROWSER_HANDLER_APPROVER": str(TESTS / "fake_approver"),
             "BROWSER_HANDLER": "chrome",
+            "BROWSER_HANDLER_INSTALLED": "chrome brave chromium",   # independiente de lo instalado en la Mac
+            "BROWSER_HANDLER_HABITUAL": "",
             "FAKE_ANSWER": "N",
             "FAKE_CLAUDE_LOG": str(self.claude_log),
             "BROWSER_HANDLER_NO_PROC_SCAN": "1",
@@ -470,3 +472,29 @@ def test_status_recoge_perfil_y_puerto_sin_instancia(cli):
     assert not (cli.data / "chrome.s999999").exists()
     assert "chrome.s999999" not in cli.port_entries()
 
+
+
+def test_eleccion_de_navegador(cli):
+    """Sin elección y con varios instalados se pide elegir (recomendando uno que no sea el habitual);
+    con uno solo se usa ese; una elección que ya no está instalada vuelve a pedir elegir."""
+    cli.env.pop("BROWSER_HANDLER")
+    cli.env.update(BROWSER_HANDLER_INSTALLED="chrome brave", BROWSER_HANDLER_HABITUAL="chrome")
+    r = cli.run("start")
+    assert r.returncode == 1 and "falta elegir el navegador" in r.stderr
+    assert "recomendado: brave (chrome es el habitual del usuario" in r.stderr
+    d = json.loads(cli.run("status", "--json").stdout)
+    assert (d["default"], d["recommended"], d["habitual"], d["installed"]) == ("", "brave", "chrome", ["chrome", "brave"])
+    env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
+    out = subprocess.run([str(CLI), "session-start"], env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
+                         capture_output=True, text=True, timeout=30).stdout
+    assert "falta elegir el navegador" in out
+    assert "doctor" in cli.run("doctor").stdout and "FALLA falta elegir" in cli.run("doctor").stdout
+
+    assert "no está instalado" in cli.run("use", "chromium").stderr
+    cli.run("use", "brave", check=True)
+    assert "por defecto: brave" in cli.run("use").stdout
+    cli.env["BROWSER_HANDLER_INSTALLED"] = "chrome"
+    assert "brave ya no está instalado" in cli.run("start").stderr
+
+    (cli.state / "browser").unlink()
+    assert json.loads(cli.run("status", "--json").stdout)["default"] == "chrome"

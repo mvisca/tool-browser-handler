@@ -184,6 +184,11 @@ def menu_model(s, busy=False):
                    for b in installed if b not in running]
             if sub:
                 m.append(item("Iniciar", sub=sub))
+            m.append(item("Navegador por defecto" + ("" if s.get("default") else ": sin elegir"), sub=[
+                item(b.capitalize() + ("  ✓" if b == s.get("default") else "")
+                     + ("  (recomendado)" if b == s.get("recommended") else "")
+                     + ("  (tu navegador habitual)" if b == s.get("habitual") else ""), "use:", b)
+                for b in installed]))
         if s.get("paused"):
             m.append(item("Reanudar al modelo", "resume:"))
         else:
@@ -291,6 +296,9 @@ if objc is not None:
 
         def redraw_(self, _):
             self.rebuild()
+
+        def use_(self, sender):
+            self.run_cli("use", sender.representedObject())
 
         def start_(self, sender):
             self.run_cli("start", sender.representedObject())

@@ -15,6 +15,7 @@ Development browser with its own profile (without the user's accounts or passwor
 - If there are no `mcp__browser-handler__*` tools:
   1. `browser-handler mcp on <project root>`, without `--instance` (the recommended way). It asks for permission: it is `ask`.
   2. Tell the user: the server is loaded in the next Claude Code session in that project (or try `/mcp` to reconnect). There is no way to load it in the current session without that.
+- **No browser chosen:** if the session-start context, `doctor` or an error says "falta elegir el navegador de desarrollo", ask the user which one to use, listing the installed ones and the recommended one from that message (it avoids the user's habitual browser). Then `browser-handler use <browser>` and ask the user to reconnect the server with `/mcp` (or open a new session). With no Chromium-based browser installed, tell the user that Chrome, Brave or Chromium is needed and offer to install one in the way that fits their OS; do not install without asking.
 - Status: `browser-handler status` (instances, ports, pause, pending approvals). Diagnostics: `browser-handler doctor` (section 4).
 
 ## 2. Choose the mode
