@@ -128,7 +128,8 @@ def status(args):
         if insts:
             for name, port, pid, _ in insts:
                 methods = [p.get("method") for p in pending[name] if isinstance(p, dict) and "method" in p]
-                say(f"active · {name}:{port} · pid {pid} · {pages_count(pages[name])} tabs · {len(methods)} pending")
+                n = pages_count(pages[name])
+                say(f"active · {name}:{port} · pid {pid} · {n} tab{'' if n == 1 else 's'} · {len(methods)} pending")
                 for m in methods:
                     print(f"    waiting for approval: {m}")
         else:
