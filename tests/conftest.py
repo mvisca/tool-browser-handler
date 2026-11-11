@@ -8,15 +8,35 @@ REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "tests"
 sys.path.insert(0, str(REPO / "lib"))
 
-# BROWSER_HANDLER_TEST_IMPL=py runs the CLI tests against the Python CLI (bin/browser-handler-py)
-CLI = REPO / "bin" / ("browser-handler-py" if os.environ.get("BROWSER_HANDLER_TEST_IMPL") == "py" else "browser-handler")
+CLI = REPO / "bin" / "browser-handler"
+WIN = sys.platform == "win32"
 
 
-def pytest_collection_modifyitems(items):
-    """Test modules define CLI = bin/browser-handler: point them at the selected implementation."""
-    for mod in {item.module for item in items if getattr(item, "module", None)}:
-        if isinstance(getattr(mod, "CLI", None), Path) and mod.CLI.name == "browser-handler":
-            mod.CLI = CLI
+def cli_argv(*args, cli=CLI):
+    """argv to run the CLI: on Windows a .py is not executable, so it goes through the tests' python."""
+    return [sys.executable, str(cli), *args] if WIN else [str(cli), *args]
+
+
+def write_fake(bindir, name, code):
+    """Fake command `name` in bindir written in Python (no bash). On win32, name.py + name.cmd shim.
+    Returns the path to invoke."""
+    bindir = Path(bindir)
+    if WIN:
+        script = bindir / f"{name}.py"
+        script.write_text(code, encoding="utf-8")
+        shim = bindir / f"{name}.cmd"
+        shim.write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        return shim
+    script = bindir / name
+    script.write_text(f"#!{sys.executable}\n{code}", encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def fake_argv(fake, *args):
+    """argv to launch a fake directly (on win32 the .py via python, so the pid is the fake's, not cmd.exe's)."""
+    fake = Path(fake)
+    return [sys.executable, str(fake.with_suffix(".py")), *args] if WIN else [str(fake), *args]
 
 
 @pytest.fixture

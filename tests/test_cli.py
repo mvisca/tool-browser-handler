@@ -7,12 +7,45 @@ import socket
 import subprocess
 import time
 
+import sys
+
 import aiohttp
+import psutil
 import pytest
 
-from conftest import REPO, TESTS
+from conftest import REPO, TESTS, WIN, cli_argv, fake_argv, write_fake
 
 CLI = REPO / "bin" / "browser-handler"
+
+# Fake agent: declares itself an agent (BROWSER_HANDLER_TEST_AGENT=<its pid>), runs mcp-serve and stays alive
+FAKE_AGENT = '''import os, subprocess, sys, time
+os.environ["BROWSER_HANDLER_TEST_AGENT"] = str(os.getpid())
+cli = os.environ["FAKE_CLI"]
+argv = ([sys.executable, cli] if sys.platform == "win32" else [cli]) + ["mcp-serve", *os.environ.get("FAKE_ARGS", "").split()]
+out = os.environ["FAKE_OUT"]
+with open(out + ".err", "w") as err:
+    rc = subprocess.call(argv, stderr=err)
+with open(out + ".rc", "w") as f:
+    f.write(f"{rc}\\n")
+time.sleep(600)
+'''
+
+
+def fake_logger(bindir, name, log_var):
+    """Python fake: appends its arguments to the file in $log_var and exits 0."""
+    return write_fake(bindir, name, "import os, sys\n"
+                      f"with open(os.environ[{log_var!r}], 'a') as f:\n"
+                      "    f.write(' '.join(sys.argv[1:]) + '\\n')\n")
+
+
+def system_path(bindir):
+    dirs = [str(bindir)]
+    if WIN:
+        root = os.environ.get("SystemRoot", r"C:\\Windows")
+        dirs += [os.path.join(root, "System32"), root]
+    else:
+        dirs += ["/usr/bin", "/bin", "/usr/sbin", "/sbin"]
+    return os.pathsep.join(dirs)
 
 
 def port_free(p):
@@ -34,9 +67,11 @@ def free_base():
 
 
 def proxy_alive(pid):
-    out = subprocess.run(["ps", "-p", str(pid), "-ww", "-o", "stat=,command="],
-                         capture_output=True, text=True).stdout.strip()
-    return bool(out) and not out.startswith("Z") and "browser-handler-proxy" in out
+    try:
+        p = psutil.Process(pid)
+        return p.status() != psutil.STATUS_ZOMBIE and "browser-handler-proxy" in " ".join(p.cmdline())
+    except psutil.Error:
+        return False
 
 
 class Env:
@@ -48,27 +83,19 @@ class Env:
         for d in (self.home, self.state, self.data, bindir):
             d.mkdir()
         self.claude_log = tmp_path / "claude.log"
-        claude = bindir / "claude"
-        claude.write_text('#!/bin/bash\necho "$*" >> "$FAKE_CLAUDE_LOG"\nexit 0\n')
-        claude.chmod(0o755)
+        fake_logger(bindir, "claude", "FAKE_CLAUDE_LOG")
         # Fake npx: logs argv and exits 0 without writing to stdout
         self.npx_log = tmp_path / "npx.log"
-        npx = bindir / "npx"
-        npx.write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$FAKE_NPX_LOG"\nexit 0\n')
-        npx.chmod(0o755)
-        # Fake agent: declares itself an agent (BROWSER_HANDLER_TEST_AGENT=$$), launches mcp-serve and stays alive
-        self.agent_bin = bindir / "agente-falso"
-        self.agent_bin.write_text(
-            '#!/bin/bash\nexport BROWSER_HANDLER_TEST_AGENT=$$\n'
-            '"$FAKE_CLI" mcp-serve $FAKE_ARGS 2>"$FAKE_OUT.err"\necho $? >"$FAKE_OUT.rc"\nexec sleep 600\n')
-        self.agent_bin.chmod(0o755)
+        fake_logger(bindir, "npx", "FAKE_NPX_LOG")
+        self.bindir = bindir
+        self.agent_bin = write_fake(bindir, "agente-falso", FAKE_AGENT)
         self.agents = []
         self.tmp = tmp_path
         self.project = tmp_path / "project"
         self.project.mkdir()
         # Full isolation: temporary HOME, state and data; fake browser, approver and claude
         self.env = {
-            "PATH": f"{bindir}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "PATH": system_path(bindir),
             "HOME": str(self.home),
             "BROWSER_HANDLER_STATE_DIR": str(self.state),
             "BROWSER_HANDLER_DATA_DIR": str(self.data),
@@ -86,10 +113,14 @@ class Env:
         }
         self.base = free_base()
         self.env["BROWSER_HANDLER_PORT_BASE"] = str(self.base)
+        if WIN:
+            for k in ("SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "LOCALAPPDATA", "PATHEXT", "COMSPEC"):
+                if k in os.environ:
+                    self.env[k] = os.environ[k]
         self.seen_pids = set()
 
     def run(self, *args, check=False, input=None):
-        r = subprocess.run([str(CLI), *args], env=self.env, capture_output=True, text=True, timeout=60,
+        r = subprocess.run(cli_argv(*args), env=self.env, capture_output=True, text=True, timeout=60,
                            input=input)
         self.note_pids()
         if check:
@@ -111,7 +142,7 @@ class Env:
         """Launches a fake agent that runs mcp-serve; returns (process, rc, stderr)."""
         out = self.tmp / f"agent{len(self.agents)}"
         env = dict(self.env, FAKE_CLI=str(CLI), FAKE_OUT=str(out), FAKE_ARGS=" ".join(args))
-        p = subprocess.Popen([str(self.agent_bin)], env=env, stdin=subprocess.DEVNULL,
+        p = subprocess.Popen(fake_argv(self.agent_bin), env=env, stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.agents.append(p)
         rc = out.with_suffix(".rc")
@@ -370,20 +401,19 @@ def test_sessions_cli(cli):
 def test_nombre_y_color_de_sesion_sin_fichero_de_sesion(cli):
     """Without the session's <pid>.json, name and color come out empty without aborting (set -e cut
     status's JSON halfway and the icon showed "?")."""
-    funcs = 'source <(sed -n "/^jstr()/p; /^session_name_of()/,/^}/p; /^session_color_of()/,/^}/p" "$1")'
-    r = subprocess.run(["bash", "-c", f'set -euo pipefail; {funcs}; CLAUDE_SESSIONS="$2"; '
-                        'echo "[$(session_name_of 4242)][$(session_color_of 4242)]"', "_", str(CLI),
-                        str(cli.home / "no-existe")], capture_output=True, text=True)
-    assert (r.returncode, r.stdout.strip()) == (0, "[][]"), r.stderr
+    from browser_handler.cli import sessions
+    from browser_handler.cli.common import load_config
+    cfg = load_config(env=dict(cli.env, BROWSER_HANDLER_CLAUDE_SESSIONS=str(cli.home / "no-existe")))
+    assert (sessions.session_name_of(cfg, 4242), sessions.session_color_of(cfg, 4242)) == ("", "")
 
 
 def test_sessions_ignora_daemon_y_procesos_de_reserva(cli, tmp_path):
     """The Claude Code daemon and its helper processes are not sessions; a standby process only
     counts once Claude Code has assigned it a session (its <pid>.json)."""
-    claude = tmp_path / "bin" / "claude"
-    claude.unlink()
-    claude.symlink_to("/bin/bash")   # comm "claude" and argv intact (yes rewrites it)
-    procs = {k: subprocess.Popen([str(claude), "-c", "sleep 30; :", *a], cwd=str(cli.project))
+    # Python processes with argv[0] = <bin>/claude (real executable=): that is what cmdline detection sees
+    claude = str(tmp_path / "bin" / "claude")
+    code = "import time; time.sleep(30)"
+    procs = {k: subprocess.Popen([claude, "-c", code, *a], executable=sys.executable, cwd=str(cli.project))
              for k, a in {"daemon": ["daemon", "run"], "pty": ["bg-pty-host", "--bg-pty-host", "x.sock"],
                           "spare": ["bg-spare", "--bg-spare", "a.sock"], "job": ["bg-spare", "--bg-spare", "b.sock"],
                           "cli": []}.items()}
@@ -393,7 +423,7 @@ def test_sessions_ignora_daemon_y_procesos_de_reserva(cli, tmp_path):
         (cs / f"{procs['job'].pid}.json").write_text(json.dumps({"pid": procs["job"].pid, "name": "job"}))
         env = dict(cli.env)
         env.pop("BROWSER_HANDLER_NO_PROC_SCAN", None)
-        r = subprocess.run([str(CLI), "status", "--json"], env=env, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cli_argv("status", "--json"), env=env, capture_output=True, text=True, timeout=30)
         pids = {s["pid"] for s in json.loads(r.stdout)["sessions"]}
         assert {procs["job"].pid, procs["cli"].pid} <= pids
         assert not pids & {procs["daemon"].pid, procs["pty"].pid, procs["spare"].pid}
@@ -413,7 +443,7 @@ def test_logs_viejos_de_instancias_paradas_se_borran(cli):
         os.utime(f, (viejo, viejo))
     (cli.state / "chrome.s2.proxy.log").write_text("reciente")
     env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
-    subprocess.run([str(CLI), "session-start"], env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
+    subprocess.run(cli_argv("session-start"), env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
                    capture_output=True, text=True, timeout=30)
     assert sorted(f.name for f in cli.state.glob("*.log")) == ["chrome.s2.proxy.log", "menubar.log"]
 
@@ -485,7 +515,7 @@ def test_eleccion_de_navegador(cli):
     d = json.loads(cli.run("status", "--json").stdout)
     assert (d["default"], d["recommended"], d["habitual"], d["installed"]) == ("", "brave", "chrome", ["chrome", "brave"])
     env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
-    out = subprocess.run([str(CLI), "session-start"], env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
+    out = subprocess.run(cli_argv("session-start"), env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
                          capture_output=True, text=True, timeout=30).stdout
     assert "the development browser has not been chosen" in out
     assert "doctor" in cli.run("doctor").stdout and "FAIL  the development browser has not been chosen" in cli.run("doctor").stdout

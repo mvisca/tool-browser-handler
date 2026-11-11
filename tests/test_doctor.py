@@ -6,7 +6,7 @@ import subprocess
 import aiohttp
 import pytest
 
-from conftest import REPO
+from conftest import REPO, cli_argv, write_fake
 from test_cli import Env, wait_for
 
 CLI = REPO / "bin" / "browser-handler"
@@ -19,8 +19,12 @@ class DoctorEnv(Env):
         self.bindir = tmp_path / "bin"
         self.launchctl_log = tmp_path / "launchctl.log"
         self.env["FAKE_LAUNCHCTL_LOG"] = str(self.launchctl_log)
-        self.fake("launchctl", 'echo "$*" >> "$FAKE_LAUNCHCTL_LOG"\n'
-                  'printf \'{\\n\\t"PID" = 4242;\\n\\t"Label" = "%s";\\n};\\n\' "$2"\nexit 0\n')
+        # Fake launchctl: logs the call and answers `print <label>` with a PID
+        write_fake(self.bindir, "launchctl", "import os, sys\n"
+                   "with open(os.environ['FAKE_LAUNCHCTL_LOG'], 'a') as f:\n"
+                   "    f.write(' '.join(sys.argv[1:]) + '\\n')\n"
+                   "label = sys.argv[2] if len(sys.argv) > 2 else ''\n"
+                   "print('{\\n\\t\"PID\" = 4242;\\n\\t\"Label\" = \"%s\";\\n};' % label)\n")
         # Fake ~/.claude.json with the server registered in the project (local scope)
         self.claude_json = tmp_path / "claude.json"
         self.env["BROWSER_HANDLER_CLAUDE_JSON"] = str(self.claude_json)
@@ -30,13 +34,8 @@ class DoctorEnv(Env):
         self.claude_json.write_text(json.dumps(
             {"projects": {str(self.project): {"mcpServers": servers}, "/otro": {"mcpServers": {}}}}))
 
-    def fake(self, name, body):
-        f = self.bindir / name
-        f.write_text("#!/bin/bash\n" + body)
-        f.chmod(0o755)
-
     def doctor(self, *args, env=None):
-        r = subprocess.run([str(CLI), "doctor", *args], env=dict(self.env, **(env or {})),
+        r = subprocess.run(cli_argv("doctor", *args), env=dict(self.env, **(env or {})),
                            capture_output=True, text=True, timeout=60, cwd=str(self.project))
         self.note_pids()
         return r
@@ -167,7 +166,7 @@ def test_mcp_registro_leido_de_los_ficheros(cli):
 
 def test_icono_caido(cli):
     cli.run("start", check=True)
-    cli.fake("launchctl", "exit 113\n")
+    write_fake(cli.bindir, "launchctl", "raise SystemExit(113)\n")
     r = cli.doctor()
     assert r.returncode == 1
     assert any("icon" in l and "kickstart" in l for l in lines(r, "FAIL")), r.stdout

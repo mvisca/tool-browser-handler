@@ -7,7 +7,7 @@ import types
 
 import pytest
 
-from conftest import REPO
+from conftest import REPO, cli_argv
 
 from browser_handler import osl
 from browser_handler.osl import browsers, habitual, paths, ports, procs
@@ -434,34 +434,28 @@ def test_say_die(capsys):
 
 # --- dispatcher
 
-BASH_CLI = REPO / "bin" / "browser-handler"
-PY_CLI = REPO / "bin" / "browser-handler-py"
+# Contract of the former bash CLI: --help text and command names
+BASH_HELP = (REPO / "tests" / "cli_help.txt").read_text()
+BASH_COMMANDS = {"_reap", "actions", "clean", "doctor", "list", "log", "mcp", "mcp-serve", "pause", "ports",
+                 "resume", "session-end", "session-start", "sessions", "start", "status", "stop", "use",
+                 "whitelist"}
 
 
 def test_dispatcher_help_matches_bash():
-    want = subprocess.run([str(BASH_CLI), "--help"], capture_output=True, text=True).stdout
     for flag in ("--help", "-h"):
-        r = subprocess.run([str(PY_CLI), flag], capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cli_argv(flag), capture_output=True, text=True, timeout=30)
         assert r.returncode == 0, r.stderr
-        assert r.stdout == want
+        assert r.stdout == BASH_HELP
 
 
 def test_dispatcher_unknown_command():
-    want = subprocess.run([str(BASH_CLI), "nope"], capture_output=True, text=True)
-    r = subprocess.run([str(PY_CLI), "nope"], capture_output=True, text=True, timeout=30)
-    assert (r.returncode, r.stdout, r.stderr) == (want.returncode, want.stdout, want.stderr) == \
+    r = subprocess.run(cli_argv("nope"), capture_output=True, text=True, timeout=30)
+    assert (r.returncode, r.stdout, r.stderr) == \
         (1, "", "browser-handler: unknown command: nope (see browser-handler --help)\n")
 
 
 def test_dispatcher_command_names_match_bash():
-    src = BASH_CLI.read_text()
-    case = src[src.rindex('case "${1:-status}" in'):]
-    import re
-    names = set()
-    for m in re.finditer(r"^  ([a-z_|-]+)\)", case, re.M):
-        names |= set(m.group(1).split("|"))
-    names -= {"-h", "--help"}
-    assert names <= set(climain.COMMANDS)
+    assert BASH_COMMANDS <= set(climain.COMMANDS)
     assert {"setup", "uninstall"} <= set(climain.COMMANDS)
 
 

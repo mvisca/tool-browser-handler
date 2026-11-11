@@ -13,7 +13,7 @@ If a dependency from `requirements.txt` is missing:
 
 ## Conventions
 
-- Bash 3.2 (macOS), `set -euo pipefail`; Python from the `.venv` (uv). Comments in English, low density.
+- The CLI is Python (`bin/browser-handler` → `browser_handler.cli`, re-executed under the `.venv`); install.sh is Bash 3.2 (macOS), `set -euo pipefail`. Test fakes are Python (`write_fake` in `tests/conftest.py`), never bash. Comments in English, low density.
 - The feinai DB (`.feinai/`) is local state: it is not committed.
 - Tests do not touch `~/.local/{share,state}/browser-handler`, `~/.claude` or `~/.claude.json`: use
   `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`, `BROWSER_HANDLER_CLAUDE_SETTINGS`,
@@ -24,6 +24,6 @@ If a dependency from `requirements.txt` is missing:
 ## Default quality gates
 
 ```bash
-bash -n bin/browser-handler && bash -n install.sh
+bash -n install.sh
 .venv/bin/python -m pytest tests -q
 ```

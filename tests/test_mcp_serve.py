@@ -1,10 +1,12 @@
 import json
+import subprocess
 import time
 
+import psutil
 import pytest
 
-from conftest import REPO
-from test_cli import Env
+from conftest import REPO, fake_argv, write_fake
+from test_cli import FAKE_AGENT, Env
 
 CLI = REPO / "bin" / "browser-handler"
 
@@ -194,24 +196,28 @@ def test_ayuda_menciona_mcp_serve(cli):
 
 def test_agente_hijo_comparte_la_instancia_del_raiz(cli):
     # A child agent (separate process under another agent) opens no browser: uses the root ancestor's instance
-    inner = cli.tmp / "hijo"
-    inner.write_text('#!/bin/bash\nexport BROWSER_HANDLER_TEST_AGENT="$OUTER $$"\n'
-                     '"$FAKE_CLI" mcp-serve 2>"$FAKE_OUT.err"\necho $? >"$FAKE_OUT.rc"\nexec sleep 600\n')
-    inner.chmod(0o755)
-    cli.agent_bin.write_text('#!/bin/bash\nexport OUTER=$$\n"$FAKE_INNER" &\nexec sleep 600\n')
+    inner = write_fake(cli.tmp, "hijo", FAKE_AGENT.replace(
+        'str(os.getpid())', 'os.environ["OUTER"] + " " + str(os.getpid())'))
+    write_fake(cli.bindir, "agente-falso", "import json, os, subprocess, time\n"
+               "os.environ['OUTER'] = str(os.getpid())\n"
+               "subprocess.Popen(json.loads(os.environ['FAKE_INNER']))\n"
+               "time.sleep(600)\n")
     out = cli.tmp / "agent0"
-    env = dict(cli.env, FAKE_CLI=str(CLI), FAKE_OUT=str(out), FAKE_INNER=str(inner))
-    import subprocess
-    p = subprocess.Popen([str(cli.agent_bin)], env=env, stdin=subprocess.DEVNULL,
+    env = dict(cli.env, FAKE_CLI=str(CLI), FAKE_OUT=str(out), FAKE_INNER=json.dumps(fake_argv(inner)))
+    p = subprocess.Popen(fake_argv(cli.agent_bin), env=env, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     cli.agents.append(p)
     rc = out.with_suffix(".rc")
     end = time.time() + 30
     while time.time() < end and not (rc.exists() and rc.read_text().strip()):
         time.sleep(0.1)
-    assert rc.read_text().strip() == "0", out.with_suffix(".err").read_text()
-    assert cli.wait_instance(f"chrome.s{p.pid}") is not None
-    assert len([n for n in cli.instances() if ".s" in n]) == 1
+    try:
+        assert rc.read_text().strip() == "0", out.with_suffix(".err").read_text()
+        assert cli.wait_instance(f"chrome.s{p.pid}") is not None
+        assert len([n for n in cli.instances() if ".s" in n]) == 1
+    finally:
+        for c in psutil.Process(p.pid).children(recursive=True):
+            c.kill()
 
 
 def test_proxy_se_cierra_solo_si_muere_el_agente(cli):
