@@ -33,11 +33,13 @@ Claude Code ──stdio──▶ browser-handler mcp-serve ──exec──▶ c
   share the pipe; the proxy renumbers the messages, returns each response to
   its client and routes events by `sessionId`.
 - **Approval:** every command outside the whitelist opens an operating
-  system dialog with the instance, the method and its parameters:
+  system dialog in plain language (what the assistant wants, what it means,
+  control granted LOW/MEDIUM/HIGH, instance, technical method last):
   - **N** — denies; the model receives "denied by the human".
   - **Y** — approves this once.
-  - **A** — always approves: adds the method to the whitelist.
-  - No answer within 120 s: denies.
+  - **A** — approves for 5 days (1 day for cookies, storage, devices, GPS; until
+    removed for read-only ones); not offered for permissions, downloads, files.
+  - No answer within 120 s: denies. Unexplained commands go to `uncovered.md`.
   One dialog at a time; repeated requests for the same method share the
   answer. The approver is swappable (`BROWSER_HANDLER_APPROVER`).
 - **Whitelist:** `~/.local/state/browser-handler/whitelist`, one CDP method

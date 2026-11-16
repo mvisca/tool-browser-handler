@@ -1,7 +1,8 @@
-"""Approval of a CDP command by the human: readable text (what it does, risk, parameters) and the
-N/Y/A dialog of the OS (osl.dialog). Usage:
+"""Approval of a CDP command by the human: plain-language text (what the assistant wants, what it means, how much
+control it gets, how long an "always" lasts) and the N/Y/A dialog of the OS (osl.dialog). Usage:
   browser-handler-approve <instance> <method> <params-summary>
 Prints a letter on stdout and exits 0: N (deny), Y (this time), A (always). On any error: N.
+Commands without a specific explanation are recorded in uncovered.md (see browser_handler.uncovered).
 Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earlier, minimum 5),
   BROWSER_HANDLER_APPROVE_DRYRUN=1 (no dialog: AppleScript to stderr and the letter from
   BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER, default N).
@@ -10,9 +11,8 @@ import json
 import os
 import sys
 
+from browser_handler import catalog, gate, uncovered
 from browser_handler.osl import dialog
-
-B, M, A = "low", "medium", "HIGH"
 
 PERM_NAMES = {
     "videoCapture": "camera",
@@ -68,10 +68,12 @@ PERM_NAMES = {
     "smartCard": "smart card",
 }
 SETTING_VERBS = {
-    "granted": "Grant",
-    "denied": "Deny",
-    "prompt": "Reset (ask)",
+    "granted": "give a site access to",
+    "denied": "block a site's access to",
+    "prompt": "reset a site's permission to \"ask\" for",
 }
+MOUSE_TYPES = {"mousePressed": "press", "mouseReleased": "release", "mouseMoved": "move", "mouseWheel": "scroll"}
+DAY = 86400
 
 
 def fmt_perm(item):
@@ -81,101 +83,104 @@ def fmt_perm(item):
     return f"{es} ({raw_name})" if es and es != raw_name else raw_name
 
 
-def describe(inst, method, raw=""):
-    """(headline, body) of the dialog. The summary arrives as truncated JSON."""
-    dom, _, name = method.partition(".")
+def clip(v, n=200):
+    v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
+    return v[:n] + ("…" if len(v) > n else "")
+
+
+def dynamic_text(method, g):
+    """(action, effect) of the methods whose text depends on the parameters."""
+    if method == "Browser.grantPermissions":
+        perms = g("permissions")
+        items = [fmt_perm(x) for x in perms] if isinstance(perms, list) and perms else []
+        return (f"give a site access to: {', '.join(items) if items else 'unspecified'}",
+                "The site will be able to use it without asking you.")
+    if method == "Browser.setPermission":
+        verb = SETTING_VERBS.get(str(g("setting") or "granted"), f"set ({g('setting')}) the permission for")
+        effect = ("The site will be able to use it without asking you." if (g("setting") or "granted") == "granted"
+                  else "Your choice for that site changes.")
+        return f"{verb}: {fmt_perm(g('permission') or '?')}", effect
+    if method == "Browser.resetPermissions":
+        return "reset all site permissions to \"ask\"", "Permissions you gave to sites are forgotten."
+    return "change how downloads are handled", "Files can be saved to your computer without asking."
+
+
+def details(method, p, raw, specific):
+    """Meaningful parameters in plain words (never raw JSON for the known ones)."""
+    if p is None:
+        return [f"Details: {raw[:120]}"]
+    g = p.get
+    out = []
+    if g("origin"):
+        out.append(f"Site: {g('origin')}")
+    elif method == "Browser.grantPermissions":
+        out.append("Site: all sites")
+    for key, label in (("url", "Address"), ("expression", "Code"), ("functionDeclaration", "Code"),
+                       ("text", "Text"), ("key", "Key"), ("downloadPath", "Folder"), ("behavior", "Behavior")):
+        if g(key):
+            out.append(f"{label}: {clip(g(key))}")
+    if method == "Input.dispatchMouseEvent" and g("type"):
+        at = f" at ({g('x')}, {g('y')})" if g("x") is not None and g("y") is not None else ""
+        out.append(f"Action: {MOUSE_TYPES.get(g('type'), g('type'))}{at}")
+    files = g("files") if isinstance(g("files"), list) else []
+    if files:
+        out.append("Files: " + ", ".join(str(f) for f in files[:3]) + ("…" if len(files) > 3 else ""))
+    if g("latitude") is not None and g("longitude") is not None:
+        out.append(f"Position: {g('latitude')}, {g('longitude')}")
+    if not specific and not out:
+        out += [f"{k}: {clip(v, 60)}" for k, v in list(p.items())[:3] if v not in ({}, [], "", None)]
+    return out
+
+
+def duration(method):
+    """(how long "always" lasts, sentence about it); the first is None when "always" is not offered."""
+    ttl = gate.method_ttl(method)
+    if ttl == 0:
+        return None, "Asked every time — this is never remembered."
+    if ttl is None:
+        return "until removed", "\"A\" keeps this approved until you remove it, on any site."
+    days = f"{ttl // DAY} day" + ("s" if ttl // DAY != 1 else "")
+    return days, f"\"A\" keeps this approved for {days}, on any site."
+
+
+def buttons_for(method):
+    """Dialog labels: N, Y and (when it can be remembered) A with its real duration."""
+    days, _ = duration(method)
+    labels = ("N — Deny", "Y — Only this time")
+    if not days:
+        return labels
+    return labels + (f"A — {days.capitalize()}" if days == "until removed" else f"A — For {days}",)
+
+
+def explain(inst, method, raw=""):
+    """Everything about a request: headline, body, and whether it had a specific explanation."""
     try:
         p = json.loads(raw) if raw else {}
     except ValueError:
         p = None
-    g = (p if isinstance(p, dict) else {}).get
-
-    def describe_permissions():
-        origin = f" on {g('origin')}" if g("origin") else ""
-        if method == "Browser.grantPermissions":
-            perms = g("permissions")
-            items = [fmt_perm(x) for x in perms] if isinstance(perms, list) and perms else []
-            lista = ", ".join(items) if items else "unspecified"
-            return f"Grant permission for: {lista}{origin}"
-        if method == "Browser.setPermission":
-            perm = fmt_perm(g("permission") or "?")
-            verb = SETTING_VERBS.get(str(g("setting") or "granted"), f"Set ({g('setting')})")
-            return f"{verb} permission for: {perm}{origin}"
-        return f"Reset browser permissions{origin}"
-
-    files = g("files") if isinstance(g("files"), list) else []
-    files_str = ", ".join(str(f) for f in files[:3]) + ("…" if len(files) > 3 else "")
-    dl_extra = " → ".join(str(x) for x in (g("behavior"), g("downloadPath")) if x)
-    geo_extra = f" ({g('latitude')}, {g('longitude')})" if g("latitude") is not None and g("longitude") is not None else ""
-
-    # Method → (what it does, risk). Short sentences, in plain language.
-    KNOWN = {
-        "Page.navigate": (f"Open {g('url', 'an address')}", M),
-        "Page.reload": ("Reload the page", M),
-        "Page.createIsolatedWorld": ("Prepare an isolated world to run code", M),
-        "Page.addScriptToEvaluateOnNewDocument": ("Inject code into every page that opens", A),
-        "Page.captureScreenshot": ("Take a screenshot", B),
-        "Page.getResourceTree": ("Read the page's resource list", B),
-        "Runtime.evaluate": ("Run code in the page", A),
-        "Runtime.callFunctionOn": ("Run code in the page", A),
-        "Runtime.addBinding": ("Let the page notify the model", B),
-        "Runtime.getIsolateId": ("Read an internal identifier", B),
-        "Input.dispatchMouseEvent": (f"Use the mouse ({g('type', '?')})", M),
-        "Input.dispatchKeyEvent": (f"Press a key ({g('key') or g('text') or '?'})", M),
-        "Input.insertText": (f'Type "{g("text", "")}"', M),
-        "Target.createTarget": ("Open a new tab", B),
-        "Target.closeTarget": ("Close a tab", M),
-        "Target.getDevToolsTarget": ("Read tab information", B),
-        "Storage.getStorageKey": ("Read the site's storage key", B),
-        "Network.setAttachDebugStack": ("Record where each request comes from", B),
-        "Log.startViolationsReport": ("Report bad practices in the console", B),
-        "Autofill.setAddresses": ("Load test addresses for autofill", B),
-        "DOM.resolveNode": ("Locate an element on the page", B),
-        "Accessibility.queryAXTree": ("Find elements via accessibility", B),
-        "Browser.grantPermissions": (describe_permissions(), A),
-        "Browser.setPermission": (describe_permissions(), A),
-        "Browser.resetPermissions": (describe_permissions(), M),
-        "Browser.setDownloadBehavior": (f"Configure file downloads{f' ({dl_extra})' if dl_extra else ''}", A),
-        "Page.setDownloadBehavior": (f"Configure file downloads{f' ({dl_extra})' if dl_extra else ''}", A),
-        "Page.handleFileChooser": ("Select local files from disk", A),
-        "DOM.setFileInputFiles": (f"Upload local files: {files_str}" if files_str else "Upload local files to the page", A),
-        "Emulation.setGeolocationOverride": (f"Simulate GPS location{geo_extra}", A),
-        "Security.setIgnoreCertificateErrors": ("Ignore TLS/HTTPS certificate errors", A),
-        "Security.setOverrideCertificateErrors": ("Intercept TLS/HTTPS certificate errors", A),
-        "Security.handleCertificateError": ("Accept or reject an invalid TLS certificate", A),
-        "Network.getCookies": ("Read session cookies", A),
-        "Network.getAllCookies": ("Read all browser cookies", A),
-    }
-    if method in KNOWN:
-        what, risk = KNOWN[method]
-    elif dom in ("DeviceAccess", "BluetoothEmulation", "WebAuthn", "FedCm"):
-        what, risk = (f"Access devices or credentials ({dom})", A)
-    elif dom == "Fetch" and name != "disable":
-        what, risk = ("Intercept or modify network traffic", A)
-    elif dom in ("Storage", "DOMStorage", "IndexedDB") or "Cookie" in name or method.startswith(("Network.clear", "Network.delete")):
-        what, risk = ("Read, modify or delete site cookies/data", A)
-    elif name in ("enable", "disable"):
-        what, risk = (f"{'Enable' if name == 'enable' else 'Disable'} {dom} monitoring", B)
-    elif dom == "Debugger" and name.startswith("set"):
-        what, risk = ("Adjust the debugger", B)
-    elif name.startswith(("get", "query", "describe", "resolve")):
-        what, risk = ("Read information", B)
-    elif dom == "Emulation":
-        what, risk = ("Simulate another device, network or location", B)
-    elif method.startswith("Network.set"):
-        what, risk = ("Change how the network behaves", M)
+    p_dict = p if isinstance(p, dict) else {}
+    recognized = True
+    if method in catalog.DYNAMIC:
+        action, effect = dynamic_text(method, p_dict.get)
+        level, specific = catalog.DYNAMIC[method], True
+    elif method in catalog.KNOWN:
+        action, effect, level = catalog.KNOWN[method]
+        specific = True
     else:
-        what, risk = (f"Uncatalogued {dom} action", "?")
-    out = [what, f"Risk {risk} · {inst}"]
-    # Only meaningful parameters are shown (code, text, coordinates…), never "{}".
-    if p is None:
-        out.append(raw[:120])
-    elif p and method not in ("Page.navigate",):
-        for k, v in list(p.items())[:3]:
-            v = v if isinstance(v, str) else json.dumps(v, ensure_ascii=False)
-            out.append(f"{k}: {v[:60]}{'…' if len(v) > 60 else ''}")
-    out.append(method)
-    return out[0], f"{out[1]}\n\n" + "\n".join(out[2:])
+        action, effect, level, recognized = catalog.generic(method)
+        specific = False
+    control = f"Control granted:  {catalog.MARKS[level]} {level}" + ("" if recognized else " (unrecognized)")
+    _, always = duration(method)
+    lines = [effect, "", control, f"Browser: {inst}", *details(method, p, raw, specific), "", always,
+             f"Technical: {method}"]
+    return {"head": f"The assistant wants to {action}", "body": "\n".join(lines), "specific": specific,
+            "recognized": recognized, "level": level, "action": action}
+
+
+def describe(inst, method, raw=""):
+    """(headline, body) of the dialog. The summary arrives as truncated JSON."""
+    e = explain(inst, method, raw)
+    return e["head"], e["body"]
 
 
 def give_up_seconds(env=None):
@@ -206,13 +211,21 @@ def main(argv=None):
 def _answer(argv):
     if len(argv) < 2:
         return "N"
-    plain = plain_text(argv[0], argv[1], argv[2] if len(argv) > 2 else "")
+    inst, method, raw = argv[0], argv[1], argv[2] if len(argv) > 2 else ""
+    plain = plain_text(inst, method, raw)
     give_up = give_up_seconds()
+    try:
+        e = explain(inst, method, raw)
+        if not e["specific"]:
+            uncovered.record(method, inst, raw, e["action"], e["level"], e["recognized"])
+        buttons = buttons_for(method)
+    except Exception:
+        buttons = None
     if os.environ.get("BROWSER_HANDLER_APPROVE_DRYRUN") == "1":
-        print(dialog.applescript(plain, give_up), file=sys.stderr)
+        print(dialog.applescript(plain, give_up, buttons), file=sys.stderr)
         return os.environ.get("BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER", "N")
     head, _, body = plain.partition("\n")
-    return dialog.ask(head, body, give_up)
+    return dialog.ask(head, body, give_up, buttons=buttons)
 
 
 if __name__ == "__main__":

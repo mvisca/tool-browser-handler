@@ -211,12 +211,19 @@ Every command from the model to the browser goes through the proxy:
 1. **Pause** active → rejected ("human in control (paused)"), including whitelisted
    ones.
 2. Method in the **whitelist** → passes.
-3. Everything else → system dialog with the instance, the method and its
-   parameters:
-   - **N** — denies; the model receives "denied by the human".
-   - **Y** — approves this once.
-   - **A** — always approves: adds the method to the whitelist.
-   - No answer within 120 s: denies.
+3. Everything else → system dialog in plain language: what the assistant wants to do,
+   what it means, the **control granted** (■□□ LOW looks, ■■□ MEDIUM acts in the page,
+   ■■■ HIGH touches your data or computer or runs code), the browser instance and the
+   technical method at the bottom:
+   - **N — Deny**: the model receives "denied by the human".
+   - **Y — Only this time**.
+   - **A — For 5 days / 1 day / Until removed**: adds the method to the whitelist for that
+     long (any site). Permissions, downloads and files are never remembered: no A button.
+   - No answer within 120 s: denies (live countdown on macOS and tkinter; a fixed line on
+     zenity, kdialog and the AppleScript fallback).
+   - Commands without a specific explanation (generic text or unrecognized, shown as HIGH)
+     are logged once per method in `~/.local/state/browser-handler/uncovered.md`; add them
+     to `lib/browser_handler/catalog.py` and tick them.
 
 Dialogs come up one at a time; repeated requests for the same method wait
 for the same answer. Events from the browser to the model do not go through

@@ -38,17 +38,20 @@ def test_escapes_quotes_and_backslashes():
     assert r.returncode == 0
     assert r'Runtime.evaluate\"x' in r.stderr
     # The JSON is shown as "key: value"; the value's backslash stays escaped.
-    assert r'expression: a\\b' in r.stderr
+    assert r'Code: a\\b' in r.stderr
 
 
-def test_readable_text_and_risk():
+def test_readable_text_and_control_level():
     s = run("chrome", "Page.navigate", '{"url":"https://example.com"}').stderr
-    assert "Open https://example.com" in s
-    assert "Risk medium · chrome" in s
-    assert "Page.navigate" in s
-    assert "Risk HIGH" in run("chrome", "Runtime.evaluate", '{"expression":"1"}').stderr
+    assert "The assistant wants to open a web address" in s
+    assert "Address: https://example.com" in s
+    assert "Control granted:  ■■□ MEDIUM" in s
+    assert "Technical: Page.navigate" in s
+    assert "Risk" not in s
+    assert "■■■ HIGH" in run("chrome", "Runtime.evaluate", '{"expression":"1"}').stderr
     for m in ("Browser.grantPermissions", "DOM.setFileInputFiles", "Network.getCookies", "Fetch.enable"):
-        assert "Risk HIGH" in run("chrome", m, "{}").stderr, m
+        assert "■■■ HIGH" in run("chrome", m, "{}").stderr, m
+    assert "■□□ LOW" in run("chrome", "Page.captureScreenshot", "{}").stderr
 
 
 def test_permissions_and_sensitive_details():
@@ -57,25 +60,27 @@ def test_permissions_and_sensitive_details():
         "Browser.grantPermissions",
         '{"permissions":["videoCapture","audioCapture"],"origin":"https://meet.example.com"}',
     ).stderr
-    assert "Grant permission for: camera (videoCapture), microphone (audioCapture) on https://meet.example.com" in s
-    assert "Risk HIGH · chrome" in s
+    assert "give a site access to: camera (videoCapture), microphone (audioCapture)" in s
+    assert "Site: https://meet.example.com" in s
+    assert "■■■ HIGH" in s
 
     s2 = run(
         "chrome",
         "Browser.setPermission",
         '{"permission":{"name":"geolocation"},"setting":"granted","origin":"https://maps.example.com"}',
     ).stderr
-    assert "Grant permission for: location (GPS) (geolocation) on https://maps.example.com" in s2
+    assert "give a site access to: location (GPS) (geolocation)" in s2
 
     s3 = run(
         "chrome",
         "Browser.setPermission",
         '{"permission":{"name":"notifications"},"setting":"denied"}',
     ).stderr
-    assert "Deny permission for: notifications" in s3
+    assert "block a site's access to: notifications" in s3
 
     s4 = run("chrome", "DOM.setFileInputFiles", '{"files":["/tmp/dni.pdf"]}').stderr
-    assert "Upload local files: /tmp/dni.pdf" in s4
+    assert "send files from your computer to the page" in s4
+    assert "Files: /tmp/dni.pdf" in s4
 
 
 def test_empty_params_and_truncated_json():
@@ -88,11 +93,11 @@ def test_empty_params_and_truncated_json():
 def test_buttons_default_n_and_title():
     r = run("chrome.admin", "Input.dispatchMouseEvent", "{}")
     s = r.stderr
-    assert '{"N — deny", "Y — this time", "A — always"}' in s
+    assert '{"N — Deny", "Y — Only this time", "A — For 5 days"}' in s
     assert "default button 1" in s
     assert 'with title "browser-handler"' in s
     assert "with icon caution" in s
-    assert "· chrome.admin" in s
+    assert "Browser: chrome.admin" in s
 
 
 def test_no_args_prints_n():
@@ -133,7 +138,7 @@ import subprocess as sp  # noqa: E402
 
 import pytest  # noqa: E402
 
-from browser_handler import approve  # noqa: E402
+from browser_handler import approve, uncovered  # noqa: E402
 from browser_handler.osl import dialog  # noqa: E402
 
 
@@ -171,7 +176,7 @@ def test_zenity_maps_answers(answer, letter):
     assert "--timeout=25" in cmd
     assert "--ok-label=Y — this time" in cmd and "--cancel-label=N — deny" in cmd
     assert "--extra-button=A — always" in cmd
-    assert "--text=Open &lt;x> &amp; y\nRisk medium · chrome" in cmd
+    assert "--text=Open &lt;x> &amp; y\nRisk medium · chrome\n\nNo answer in 25 s = denied" in cmd
     assert kw["timeout"] > 25
 
 
@@ -205,10 +210,13 @@ class FakeTk:
         self.after_calls = []
         self.destroyed = False
         self.texts = []
+        self.widgets = []
         fake = self
 
         class Widget:
             def __init__(self, parent=None, text=None, command=None, **kw):
+                self.text = text
+                fake.widgets.append(self)
                 if text is not None:
                     fake.texts.append(text)
                 if command is not None:
@@ -219,6 +227,9 @@ class FakeTk:
 
             def grid(self, *a, **kw):
                 pass
+
+            def config(self, text=None, **kw):
+                self.text = text
 
         self.Label = self.Button = self.Frame = Widget
 
@@ -383,13 +394,14 @@ def test_main_uses_dialog_with_give_up(monkeypatch, capsys):
     seen = []
     monkeypatch.delenv("BROWSER_HANDLER_APPROVE_DRYRUN", raising=False)
     monkeypatch.setenv("BROWSER_HANDLER_APPROVE_TIMEOUT", "30")
-    monkeypatch.setattr(dialog, "ask", lambda h, b, s, **kw: seen.append((h, b, s)) or "A")
+    monkeypatch.setattr(dialog, "ask", lambda h, b, s, **kw: seen.append((h, b, s, kw)) or "A")
     assert approve.main(["chrome", "Page.navigate", '{"url":"https://example.com"}']) == 0
     assert capsys.readouterr().out == "A\n"
-    h, b, s = seen[0]
-    assert h == "Open https://example.com"
-    assert b.startswith("Risk medium · chrome\n") and b.endswith("Page.navigate")
+    h, b, s, kw = seen[0]
+    assert h == "The assistant wants to open a web address"
+    assert "Control granted:  ■■□ MEDIUM" in b and b.endswith("Technical: Page.navigate")
     assert s == 25
+    assert kw["buttons"] == ("N — Deny", "Y — Only this time", "A — For 5 days")
 
 
 def test_main_dialog_error_or_garbage_is_n(monkeypatch, capsys):
@@ -403,3 +415,98 @@ def test_main_dialog_error_or_garbage_is_n(monkeypatch, capsys):
     monkeypatch.setattr(dialog, "ask", lambda *a, **kw: "maybe")
     assert approve.main(["chrome", "Page.navigate", "{}"]) == 0
     assert capsys.readouterr().out == "N\nN\n"
+
+
+# --- duration of "always", missing-explanation log, live countdown ---
+
+def test_always_button_states_its_real_duration():
+    assert approve.buttons_for("Runtime.evaluate")[2] == "A — For 5 days"
+    assert approve.buttons_for("Network.getAllCookies")[2] == "A — For 1 day"
+    assert approve.buttons_for("DOM.getSomething")[2] == "A — Until removed"
+    assert approve.buttons_for("Browser.grantPermissions") == ("N — Deny", "Y — Only this time")
+    body = approve.describe("chrome", "Browser.grantPermissions", "{}")[1]
+    assert "never remembered" in body
+    assert '"A" keeps this approved for 5 days, on any site.' in approve.describe("chrome", "Page.navigate", "{}")[1]
+
+
+def test_uncovered_records_generic_and_unknown_once_per_method(tmp_path):
+    env = {"BROWSER_HANDLER_STATE_DIR": str(tmp_path)}
+    run("chrome", "Overlay.highlightNode", '{"nodeId":3}', **env)
+    run("chrome", "Overlay.highlightNode", '{"nodeId":3}', **env)
+    run("chrome", "DOM.getSomething", "{}", **env)  # generic text only
+    run("chrome", "Page.navigate", "{}", **env)      # specific: not recorded
+    md = (tmp_path / "uncovered.md").read_text()
+    assert "# Uncovered approval requests" in md
+    assert "| [ ] | `Overlay.highlightNode` |" in md and "HIGH (unrecognized) | 2 |" in md
+    assert "`DOM.getSomething`" in md and "| LOW | 1 |" in md
+    assert "Page.navigate" not in md
+    assert md.count("Overlay.highlightNode") == 1
+
+
+def test_uncovered_keeps_ticked_rows(tmp_path):
+    path = tmp_path / "uncovered.md"
+    uncovered.record("Foo.bar", "chrome", "{}", "x", "LOW", True, path=str(path))
+    path.write_text(path.read_text().replace("| [ ] |", "| [x] |"))
+    uncovered.record("Foo.bar", "chrome", "{}", "x", "LOW", True, path=str(path))
+    assert "| [x] | `Foo.bar` |" in path.read_text() and "| 2 |" in path.read_text()
+
+
+def test_uncovered_failure_never_breaks(tmp_path):
+    uncovered.record("Foo.bar", "chrome", "{}", "x", "LOW", True, path=str(tmp_path))  # a directory: cannot write
+
+
+def test_dialog_time_helpers():
+    assert dialog.timeout_text(115) == "No answer in 2 min = denied"
+    assert dialog.timeout_text(30) == "No answer in 30 s = denied"
+    assert dialog.countdown_text(95) == "Auto-deny in 1:35"
+    assert dialog.countdown_text(0.2) == "Auto-deny in 0:01"
+    assert dialog.progress_bar(12, 24, 24) == "█" * 12 + "░" * 12
+    assert dialog.progress_bar(0, 24, 24) == "░" * 24
+
+
+TWO = ("N — Deny", "Y — Only this time")
+
+
+def test_zenity_without_always_has_no_extra_button():
+    run_ = FakeRun((0, ""))
+    assert dialog.zenity("h", "b", 25, run=run_, buttons=TWO) == "Y"
+    cmd, _ = run_.calls[0]
+    assert not any(a.startswith("--extra-button") for a in cmd)
+    assert "--ok-label=Y — Only this time" in cmd
+
+
+def test_zenity_custom_always_label():
+    labels = TWO + ("A — For 5 days",)
+    run_ = FakeRun((1, "A — For 5 days\n"))
+    assert dialog.zenity("h", "b", 25, run=run_, buttons=labels) == "A"
+    assert "--extra-button=A — For 5 days" in run_.calls[0][0]
+
+
+def test_kdialog_without_always_is_yes_no():
+    run_ = FakeRun((1, ""))
+    assert dialog.kdialog("h", "b", 25, run=run_, buttons=TWO) == "N"
+    cmd, _ = run_.calls[0]
+    assert "--warningyesno" in cmd and "--warningyesnocancel" not in cmd
+    assert dialog.kdialog("h", "b", 25, run=FakeRun((0, "")), buttons=TWO) == "Y"
+
+
+def test_tk_without_always_ignores_a():
+    tk = FakeTk(("key", "a"))
+    assert dialog.tk("h", "b", 25, tkmod=tk, buttons=TWO) == "N"  # the key does nothing: the timeout decides
+    assert "A — always" not in tk.buttons and "A — For 5 days" not in tk.buttons
+    assert set(tk.buttons) == set(TWO)
+
+
+def test_tk_shows_a_live_countdown():
+    tk = FakeTk(("button", "N — deny"))
+    dialog.tk("h", "b", 25, tkmod=tk)
+    clock = [w for w in tk.widgets if (w.text or "").startswith("Auto-deny in 0:25")][0]
+    assert tk.after_calls[1][0] == 1000
+    tk.after_calls[1][1]()  # a tick refreshes the label and schedules the next one
+    assert clock.text.startswith("Auto-deny in 0:") and "█" in clock.text
+    assert len(tk.after_calls) == 3
+
+
+def test_applescript_fallback_states_the_timeout():
+    s = dialog.applescript("Open x", 115, TWO)
+    assert "No answer in 2 min = denied" in s and '{"N — Deny", "Y — Only this time"}' in s
