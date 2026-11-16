@@ -468,18 +468,18 @@ def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng
             ak.NSBezierPath.fillRect_(rect)
             _ak_draw(ak, flow.scene())
 
-        def _pt(self, event):
+        def bhPoint_(self, event):
             p = self.convertPoint_fromView_(event.locationInWindow(), None)
             return p.x, p.y
 
         def mouseDown_(self, event):
-            x, y = self._pt(event)
+            x, y = self.bhPoint_(event)
             r = flow.click(x, y, event) if flow.step == 3 else flow.press(x, y)
             if r:
                 finish(r)
 
         def mouseDragged_(self, event):
-            flow.drag(self._pt(event)[0])
+            flow.drag(self.bhPoint_(event)[0])
             self.setNeedsDisplay_(True)
 
         def mouseUp_(self, event):
