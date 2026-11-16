@@ -34,10 +34,13 @@ it (registry $STATE/ports; clean does not free it). Port in use → start fails,
                                   one ephemeral instance per agent session: <browser>.s<agent pid>
                                   (free port in 9225-9231, freed when the session closes; if the agent
                                   cannot be identified, the default instance)
-  browser-handler doctor [--instance NAME]   read-only diagnosis: one OK/FAIL/WARN line per
+  browser-handler doctor [--instance NAME] [--fix]   diagnosis (read-only unless --fix): one OK/FAIL/WARN line per
                                   check (browser, npx, proxy, /json/version, pause, pending,
                                   cwd MCP, icon) and what to do on each FAIL. Without --instance, the one of the
-                                  calling session if running, otherwise the default. Exits 1 on any FAIL
+                                  calling session if running, otherwise the default. Exits 1 on any FAIL. --fix applies the safe repairs (orphan
+                                  instances, stale logs, CLI/skill links, icon, settings hooks), prints one FIXED/SKIP/FAIL
+                                  line each and exits 0 when no FAIL remains; it never resumes, edits the whitelist or
+                                  deletes named profiles
   browser-handler -h | --help         this help
 Claude Code hooks (read the hook JSON from stdin):
   browser-handler session-start       register the session
