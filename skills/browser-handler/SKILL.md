@@ -55,6 +55,7 @@ On any tool error or timeout that is not one of the three above, run `browser-ha
   - `FAIL … → <action>` → follow that action. If the action is the human's (answer the dialog, lift the pause, reopen the session), tell them and wait.
   - `WARN` → informational; does not block.
 - Exits with 1 if there is any `FAIL`, with 0 otherwise.
+- `browser-handler doctor --fix`: after reading the `FAIL` lines, applies the safe repairs and prints one line each (`FIXED` / `SKIP` with the reason / `FAIL`), then re-checks; exits 0 when no `FAIL` remains. It closes orphan instances (owner dead or not a Claude Code session) that have no pending approvals, releases their ports, deletes stale logs, recreates the CLI and skill links and relaunches the icon. It never resumes a pause, edits the whitelist, runs `ports rm` or `clean`, or touches named profiles: those stay *(user)*. A `SKIP` is not an error; relay its reason to the user.
 - If everything is `OK` and the tool kept failing, tell the user the error and the `doctor` output.
 - Logs: `browser-handler log`; if the instance did not start, `<state>/<instance>.mcp-serve.log` (it also notes there if the agent was not identified and the default instance was used). `<state>` is in the table of section 5.
 
@@ -77,11 +78,12 @@ Paths per OS (`BROWSER_HANDLER_STATE_DIR` / `BROWSER_HANDLER_DATA_DIR` override 
 | "the development browser has not been chosen" (session start, `doctor`, tool error) | Ask the user, offering the installed browsers and the recommended one from the message; `browser-handler use <browser>`; `/mcp` *(user)* | `browser-handler use` shows it as default; tools work after reconnecting |
 | No Chromium-based browser installed | Tell the user Chrome, Brave or Chromium is needed; offer to install one the way their OS does it (package manager, official installer); never install without asking | `browser-handler use` lists it as installed |
 | `npx` missing | Tell the user Node.js (with `npx`) is needed; offer to install it the way their OS does it | `doctor`: `OK npx available` |
-| Tool timeout or connection error | `browser-handler doctor`, then follow its `FAIL … →` action | All `OK` |
-| `/json/version does not respond` (instance stuck) | Stop from the icon or `browser-handler stop <instance>` *(user)*, then `/mcp` or a new session | A new instance starts with the session |
+| Tool timeout or connection error | `browser-handler doctor`, then follow its `FAIL … →` action; if a safe repair applies, `browser-handler doctor --fix` | All `OK` |
+| Orphan instances (session gone, or owned by a process that is not a session), dangling `browser-handler` link or skill link, stale logs | `browser-handler doctor --fix` | `FIXED` lines; a second run prints nothing; `doctor` all `OK` |
+| `/json/version does not respond` (instance stuck) | `browser-handler doctor --fix` if it is an orphan; otherwise stop from the icon or `browser-handler stop <instance>` *(user)*, then `/mcp` or a new session | A new instance starts with the session |
 | "no ports left for session" | `browser-handler ports` to see who holds them; ask the user to close idle sessions or free a port (`ports rm` is *(user)*) | `doctor` shows a port assigned |
-| Icon shows `?` and does not recover within ~10 s | `browser-handler status --json`: it must print valid JSON in a couple of seconds | If it fails or is slow, report its output and timing to the user (it is a bug) |
-| Icon menu missing or frozen | `doctor` (last line checks the icon); if stopped, follow its action | `OK icon running` |
+| Icon shows `?` and does not recover within ~10 s | `browser-handler status --json`: it must print valid JSON in a couple of seconds; then `browser-handler doctor --fix` (the user can also click Repair at the top of the icon menu) | If it fails or is slow, report its output and timing to the user (it is a bug) |
+| Icon menu missing, stopped or frozen | `doctor` (last line checks the icon); if stopped, `browser-handler doctor --fix` relaunches it | `OK icon running` |
 | Linux: no icon, `menubar.log` says no tray / bare X backend | Tell the user what the log says is needed (a tray in the desktop, PyGObject visible to the venv); the icon is optional | Everything else works without it |
 | Session tab shows `pid N` instead of the session name, or no color | Harmless: the instance belongs to a process that is not a Claude Code session (e.g. opened before an update) or the session has no `/color` | A new session (or `/mcp` after stopping the instance) gets name and color |
 | Changes to browser-handler do not show up | Running proxies keep the code they started with; the icon is relaunched by `install.sh` / `browser-handler setup` *(user)* | New instances use the new code |
@@ -93,5 +95,5 @@ Handled automatically (no action): instances whose session died are collected by
 
 - Never bypass the proxy: do not edit `<state>/*` (paused, whitelist, ports, instances), do not kill the proxy or the browser with `kill`, do not launch browsers with `--remote-debugging-port`, do not speak CDP directly, do not use osascript on the dialog.
 - `resume`, `whitelist`, `clean`, `ports` and `mcp` only at the user's request (they are `ask`).
-- `doctor` is read-only: it does not start, stop or delete anything. It can be used whenever needed. It is not in the `allow` permissions that `browser-handler setup` adds, so Claude Code may ask the user to approve it.
+- `doctor` is read-only: it does not start, stop or delete anything. It can be used whenever needed. `doctor --fix` changes state, but only with the safe repairs listed in section 4; it never relaxes human control. It is not in the `allow` permissions that `browser-handler setup` adds, so Claude Code may ask the user to approve it.
 - To act on the user's real accounts use Claude in Chrome, not this (see the repo's `BACKENDS.md`).
