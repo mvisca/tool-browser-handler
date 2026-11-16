@@ -1,5 +1,8 @@
-"""`doctor [--instance NAME] [--fix]`: diagnosis, one OK/FAIL/WARN line per check and what to do
-on each FAIL. Exits 1 on any FAIL. With --fix: checks, safe repairs (cli.repair), checks again."""
+"""`doctor [--instance NAME] [--fix | --report [--output FILE]]`: diagnosis, one OK/FAIL/WARN line per check and
+what to do on each FAIL. Exits 1 on any FAIL. With --fix: checks, safe repairs (cli.repair), checks again.
+With --report: anonymized Markdown report (cli.report) instead of the plain lines."""
+import contextlib
+import io
 import json
 import os
 import re
@@ -10,7 +13,7 @@ import sys
 from ..osl import browsers as osl_browsers
 from ..osl import platform_key, procs
 from . import instances as inst
-from .common import INST_RE, MENUBAR_LABEL, die, inst_browser, inst_profile, load_config, matches
+from .common import INST_RE, MENUBAR_LABEL, die, inst_browser, inst_profile, load_config, matches, say
 from .ports_cmd import port_entry
 from .status import browser_version, http_json
 
@@ -175,7 +178,7 @@ def check_icon(rep, plat=None, autostart=None, running=None):
 
 def doctor(args):
     cfg = load_config()
-    name, fix = "", False
+    name, fix, report, output = "", False, False, None
     i = 0
     while i < len(args):
         a = args[i]
@@ -190,10 +193,23 @@ def doctor(args):
         elif a == "--fix":
             fix = True
             i += 1
+        elif a == "--report":
+            report = True
+            i += 1
+        elif a == "--output" and i + 1 < len(args):
+            output = args[i + 1]
+            i += 2
+        elif a.startswith("--output="):
+            output = a[len("--output="):]
+            i += 1
         else:
-            die("usage: browser-handler doctor [--instance NAME] [--fix]")
+            die("usage: browser-handler doctor [--instance NAME] [--fix | --report [--output FILE]]")
+    if (output is not None and not report) or (report and fix):
+        die("usage: browser-handler doctor [--instance NAME] [--fix | --report [--output FILE]]")
     if name and not matches(INST_RE, name):
         die(f"invalid instance: {name}")
+    if report:
+        return write_report(cfg, name, output)
     rep = diagnose(cfg, name)
     if not fix:
         return rep.fails
@@ -205,6 +221,21 @@ def doctor(args):
         print(repair.line(status, msg))
     print()
     return diagnose(cfg, name).fails
+
+
+def write_report(cfg, name, output):
+    from . import report
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rep = diagnose(cfg, name)
+    text = report.build(cfg, name or inst.default_browser(cfg) or "", buf.getvalue())
+    if output:
+        with open(output, "w") as f:
+            f.write(text)
+        say(f"report written to {output}")
+    else:
+        sys.stdout.write(text)
+    return rep.fails
 
 
 def diagnose(cfg, name):
