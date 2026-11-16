@@ -19,6 +19,7 @@ from .osl import paths
 
 POLL = 2.0
 FAILS_MAX = 3                 # consecutive failed status reads before showing "?"
+REPAIR_ARGS = ["doctor", "--fix"]
 REPO = Path(__file__).resolve().parents[2]
 
 
@@ -76,6 +77,8 @@ def cli_args(action, arg):
         return [action[:-1], arg]
     if action in ("pause:", "resume:"):
         return [action[:-1]]
+    if action == "repair:":
+        return REPAIR_ARGS
     if action == "clean:":
         return ["clean", *([arg] if arg else [])]
     return None
@@ -191,11 +194,25 @@ def more_menu(s, insts):
     return m
 
 
+def repair_items(busy, problems=True, sep=False):
+    """Repair row (runs `doctor --fix`) when the state cannot be read or reports problems."""
+    if busy or not problems:
+        return []
+    return [item("Repair", "repair:")] + ([SEP] if sep else [])
+
+
+def summary(output, rc):
+    """Short text of a `doctor --fix` run for the notification: its FIXED/SKIP/FAIL lines, else the exit code."""
+    lines = [ln.strip() for ln in (output or "").splitlines() if ln.strip().startswith(("FIXED", "SKIP", "FAIL"))]
+    head = "Repaired" if rc == 0 else "Repair incomplete"
+    return head + (": " + "; ".join(lines[:4]) + ("…" if len(lines) > 4 else "") if lines else f" (exit {rc})")
+
+
 def menu_model(s, busy=False):
     """List of menu items: item() dicts or SEP. Only the essentials on top: sessions with a browser and pause."""
     if s is None:
-        return [item("browser-handler: could not read the state"), SEP, item("Exit", "quit:")]
-    m = []
+        return [item("browser-handler: could not read the state"), *repair_items(busy), SEP, item("Exit", "quit:")]
+    m = [*repair_items(busy, s.get("problems"), sep=True)]
     insts = s.get("instances", [])
     sessions = {x["pid"]: x for x in s.get("sessions", [])}
 

@@ -118,6 +118,24 @@ def test_menu_sin_estado(mb):
     assert items[-1]["action"] == "quit:"
 
 
+def test_menu_reparar_solo_si_hace_falta(mb):
+    assert titles(mb.menu_model(None))[:2] == ["browser-handler: could not read the state", "Repair"]
+    assert find(mb.menu_model(None), "Repair")["action"] == "repair:"
+    assert "Repair" not in titles(mb.menu_model(state()))
+    assert "Repair" not in titles(mb.menu_model(state(problems=[])))
+    items = mb.menu_model(state(problems=["icon autostart missing"]))
+    assert titles(items)[:2] == ["Repair", "-"] and items[0]["action"] == "repair:"
+    assert "Repair" not in titles(mb.menu_model(state(problems=["x"]), busy=True))
+    assert mb.cli_args("repair:", None) == ["doctor", "--fix"]
+
+
+def test_resumen_de_reparacion(mb):
+    out = "FIXED closed orphan\nSKIP x: reason\nOK    icon running\n"
+    assert mb.summary(out, 0) == "Repaired: FIXED closed orphan; SKIP x: reason"
+    assert mb.summary("FAIL icon stopped\n", 1) == "Repair incomplete: FAIL icon stopped"
+    assert mb.summary("", 1) == "Repair incomplete (exit 1)"
+
+
 def test_menu_vacio(mb):
     items = mb.menu_model(state())
     t = titles(items)

@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from . import menu
-from .menu import POLL, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status, title_for
+from .menu import POLL, REPAIR_ARGS, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status, title_for
 
 try:
     import objc
@@ -25,6 +25,15 @@ except ImportError:
 def label(x):
     """Title as shown: the ● stays and is painted with the session color (with_dot)."""
     return x["title"]
+
+
+def notify(text):
+    """macOS notification through osascript (arguments are passed, never interpolated into the script)."""
+    script = "on run argv\ndisplay notification (item 1 of argv) with title \"browser-handler\"\nend run"
+    try:
+        subprocess.run(["osascript", "-e", script, text], capture_output=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def render(items):
@@ -108,7 +117,9 @@ if objc is not None:
             self.rebuild()
 
             def work():
-                subprocess.run([*cli_cmd(), *args], capture_output=True, timeout=60)
+                r = subprocess.run([*cli_cmd(), *args], capture_output=True, text=True, timeout=60)
+                if args == REPAIR_ARGS:
+                    notify(menu.summary(r.stdout, r.returncode))
                 self.busy = False
                 self.performSelectorOnMainThread_withObject_waitUntilDone_("tick:", None, False)
                 self.performSelectorOnMainThread_withObject_waitUntilDone_("redraw:", None, False)

@@ -12,7 +12,7 @@ import urllib.request
 from pathlib import Path
 
 from . import menu
-from .menu import POLL, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status
+from .menu import POLL, REPAIR_ARGS, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status
 from .osl import platform_key
 
 EMOJI = {"red": "🔴", "orange": "🟠", "yellow": "🟡", "green": "🟢", "blue": "🔵", "purple": "🟣",
@@ -320,6 +320,12 @@ class Tray:
         elif action == "quit:":
             self.icon.stop()
 
+    def notify(self, text):
+        try:
+            self.icon.notify(text, "browser-handler")
+        except Exception:   # noqa: BLE001 (not every backend supports notifications)
+            pass
+
     def run_cli(self, args):
         # the CLI can take up to 20 s on start: off the menu thread
         self.busy = True
@@ -327,7 +333,9 @@ class Tray:
 
         def work():
             try:
-                subprocess.run([*cli_cmd(), *args], capture_output=True, timeout=60)
+                r = subprocess.run([*cli_cmd(), *args], capture_output=True, text=True, timeout=60)
+                if args == REPAIR_ARGS:
+                    self.notify(menu.summary(r.stdout, r.returncode))
             except (OSError, subprocess.SubprocessError):
                 pass
             self.busy = False

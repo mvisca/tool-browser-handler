@@ -17,6 +17,10 @@ def env(state_dir, data_dir, tmp_path, monkeypatch):
     monkeypatch.setenv("BROWSER_HANDLER_HABITUAL", "brave")
     monkeypatch.setenv("BROWSER_HANDLER_NO_PROC_SCAN", "1")
     monkeypatch.setenv("BROWSER_HANDLER_CLAUDE_SESSIONS", str(tmp_path / "cs"))
+    agents = tmp_path / "la"
+    agents.mkdir()
+    (agents / "io.github.mvisca.browser-handler-menubar.plist").write_text("")
+    monkeypatch.setenv("BROWSER_HANDLER_LAUNCH_AGENTS", str(agents))
     monkeypatch.setattr(osl_ports, "debug_pids", lambda source=None: [])
     return tmp_path
 
@@ -33,10 +37,22 @@ def test_status_json_keys_and_stopped(env, capsys, monkeypatch):
     d = json.loads(out)
     assert rc == 3
     assert list(d) == ["port", "default", "recommended", "habitual", "exposed", "paused", "installed", "instances",
-                       "own", "others", "sessions", "profiles", "ports"]
+                       "own", "others", "sessions", "profiles", "ports", "problems"]
     assert (d["port"], d["default"], d["recommended"], d["habitual"]) == (39220, "chrome", "chrome", "brave")
     assert d["own"] is None and d["instances"] == [] and d["others"] == []
     assert d["ports"] == {"chrome": 39220, "brave": 39221, "chromium": 39222}
+    assert d["problems"] == []
+
+
+def test_problems_of(tmp_path):
+    insts = [("chrome", 1, 1, 1), ("chrome.s42", 2, 2, 2), ("chrome.s43", 3, 3, 3)]
+    env = {"BROWSER_HANDLER_LAUNCH_AGENTS": str(tmp_path)}
+    assert status.problems_of(insts, {43}, False, plat="linux", env=env) == ["1 orphan instance: chrome.s42"]
+    assert status.problems_of(insts, {42, 43}, True, plat="linux", env=env) == [
+        "a debugging port is exposed outside loopback"]
+    assert status.problems_of([], set(), False, plat="darwin", env=env) == ["icon autostart missing"]
+    (tmp_path / "io.github.mvisca.browser-handler-menubar.plist").write_text("")
+    assert status.problems_of([], set(), False, plat="darwin", env=env) == []
 
 
 def test_status_text_stopped(env, capsys, data_dir):

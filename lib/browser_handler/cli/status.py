@@ -7,7 +7,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from ..osl import ports as osl_ports
-from ..osl import procs
+from ..osl import autostart as osl_autostart
+from ..osl import platform_key, procs
 from . import instances as inst
 from .common import SESSION_RE, inst_browser, inst_profile, load_config, matches, say
 from .ports_cmd import port_entries, ports_file
@@ -63,6 +64,21 @@ def _proc_name(pid):
     return os.path.basename(procs.exe_name(pid).replace("\\", "/"))
 
 
+def problems_of(insts, session_pids, exposed, plat=None, env=None):
+    """Short strings for what `doctor --fix` may repair. Cheap checks only: no subprocess, no HTTP."""
+    out = []
+    orphans = [n for n, *_ in insts if matches(SESSION_RE, n) and int(n.rsplit(".s", 1)[1]) not in session_pids]
+    if orphans:
+        out.append(f"{len(orphans)} orphan instance{'' if len(orphans) == 1 else 's'}: {', '.join(orphans)}")
+    if exposed:
+        out.append("a debugging port is exposed outside loopback")
+    if platform_key(plat) == "darwin":
+        plist = os.path.join(osl_autostart.launch_agents_dir(env), osl_autostart.LABEL + ".plist")
+        if not os.path.isfile(plist):
+            out.append("icon autostart missing")
+    return out
+
+
 def status(args):
     cfg = load_config()
     fmt = "json" if args and args[0] == "--json" else "text"
@@ -98,6 +114,7 @@ def status(args):
 
     paused = os.path.isfile(cfg.paused)
     if fmt == "json":
+        sessions = live_sessions(cfg)
         rows = []
         for name, port, pid, bpid in insts:
             sname = scolor = ""
@@ -119,9 +136,10 @@ def status(args):
             "installed": list(inst.installed(cfg)), "instances": rows, "own": own_d,
             "others": [{"pid": p, "addr": a, "name": n, "exposed": e} for p, e, a, n in others],
             "sessions": [{"id": sid, "pid": pid, "agent": agent, "cwd": cwd, "name": session_name_of(cfg, pid),
-                          "color": session_color_of(cfg, pid)} for sid, pid, agent, cwd in live_sessions(cfg)],
+                          "color": session_color_of(cfg, pid)} for sid, pid, agent, cwd in sessions],
             "profiles": [{"name": n, "kb": kb} for n, kb in inst.profiles(cfg)],
             "ports": dict(port_entries(cfg)),
+            "problems": problems_of(insts, {int(x[1]) for x in sessions}, exposed),
         }
         print(json.dumps(out, ensure_ascii=False, separators=(",", ":")), flush=True)
     else:
