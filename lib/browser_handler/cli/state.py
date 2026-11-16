@@ -2,6 +2,7 @@
 import json
 import os
 
+from .. import security
 from ..gate import Whitelist, split_key
 from .common import METHOD_RE, die, load_config, matches, say
 
@@ -14,8 +15,17 @@ def pause(args):
     return 0
 
 
+def require_challenge(what):
+    """Exit 1 unless the human passes the confirmation challenge (no GUI: refused)."""
+    result = security.confirm("Confirm it is you", what)
+    if result != "ok":
+        die(f"{what} needs the confirmation challenge ({result}); nothing changed")
+
+
 def resume(args):
     cfg = load_config()
+    if os.path.exists(cfg.paused):
+        require_challenge("resume")
     try:
         os.remove(cfg.paused)
     except FileNotFoundError:
@@ -47,6 +57,7 @@ def whitelist(args):
         wl = Whitelist(cfg.whitelist, seed)
         label = f"{m} on {site}" if site else m
         if action == "add":
+            require_challenge(f"whitelist add {label}")
             try:
                 added = wl.add(m, site)
             except ValueError as e:

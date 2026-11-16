@@ -41,7 +41,8 @@ STRICT_KEYWORDS = ("Cookie", "Credential", "Geolocation")
 PAUSED = "human in control (paused)"
 DENIED = "denied by the human"
 TIMEOUT = "no answer from the human (timeout)"
-REASONS = {"paused": PAUSED, "N": DENIED, "timeout": TIMEOUT}
+REASONS = {"paused": PAUSED, "N": DENIED, "timeout": TIMEOUT, "wrong": DENIED, "injected": DENIED}
+FAILED_CHALLENGE = ("wrong", "injected")
 
 
 def make_key(method, site=None):
@@ -351,6 +352,8 @@ class Gate:
             self._kill(proc)
             raise
         answer = out.decode(errors="replace").strip().upper()
+        if proc.returncode == 0 and answer.startswith("N ") and answer[2:].strip().lower() in FAILED_CHALLENGE:
+            return answer[2:].strip().lower()  # "N wrong" / "N injected": the confirmation failed
         if proc.returncode != 0 or answer not in ("Y", "A"):
             return "N"
         if answer == "A":

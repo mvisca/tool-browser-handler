@@ -3,8 +3,13 @@ window, Escape, the timeout or any failure is "N".
 
 - macOS: native AppKit dialog with n/y/a keys (in a subprocess: `python -m browser_handler.osl.dialog`),
   then AppleScript `display dialog` as fallback.
-- Linux: zenity, then kdialog, then tkinter (the first one installed; if it cannot start, the next).
+- Linux: tkinter with the input guard when X11 and the guard work, else zenity, kdialog, tkinter (the
+  first one installed; if it cannot start, the next).
 - Windows: tkinter (bundled with Python).
+
+Input guard: with a `guard` (inputguard.Guard with a real event source) the tkinter and AppKit dialogs
+check that Y and A come from real input; a rejected one is answered "injected". `ask_guarded` returns
+(answer, guarded): guarded is False for backends without a guard (zenity, kdialog, AppleScript, Wayland).
 
 Backends take injectable `run` (subprocess.run-like), `which` and `tkmod` so they are testable anywhere.
 """
@@ -16,6 +21,8 @@ import sys
 import time
 
 from browser_handler.osl import platform_key
+from browser_handler.osl.guard_sources import make_source
+from browser_handler.osl.inputguard import Guard
 
 TITLE = "browser-handler"
 BUTTONS = ("N — deny", "Y — this time", "A — always")
@@ -48,6 +55,52 @@ def progress_bar(left, total, width=24):
     return "█" * filled + "░" * (width - filled)
 
 
+# --- Input guard ---
+
+KEY_WAIT = (0.03, 6)  # (pause, tries): the event source may deliver a key slightly after the toolkit
+
+
+def make_guard(backend, platform=None, env=None):
+    """Guard with its real event source, or None when this system cannot tell real input from injected."""
+    try:
+        g = Guard(platform=platform, env=os.environ if env is None else env, backend=backend,
+                  source=make_source(platform, env))
+        return g if g.source is not None and g.available() else None
+    except Exception:
+        return None
+
+
+def accept(guard, kind):
+    """True when the button action (kind "click") or key press (kind "key") has a real event behind it."""
+    try:
+        if kind == "click":
+            return bool(guard.accept_click(guard.source.click_event()))
+        ev = None
+        for _ in range(KEY_WAIT[1]):
+            while True:  # the newest key counts: a stale unread key must not vouch for a later one
+                nxt = guard.source.take("key")
+                if nxt is None:
+                    break
+                ev = nxt
+            if ev is not None:
+                break
+            time.sleep(KEY_WAIT[0])
+        return ev is not None and bool(guard.accept_key(ev))
+    except Exception:
+        return False
+
+
+class ClickGuard:
+    """Adapts a Guard to windows that hand over toolkit events (osl.challenge): the real event comes from
+    the source, whatever the toolkit event is."""
+
+    def __init__(self, guard):
+        self.guard, self.source = guard, guard.source
+
+    def accept_click(self, _event=None):
+        return self.guard.accept_click(self.source.click_event())
+
+
 # --- macOS ---
 
 def applescript(plain, give_up, buttons=None):
@@ -61,6 +114,11 @@ def applescript(plain, give_up, buttons=None):
 
 
 def macos(head, body, secs, run=subprocess.run, sound=True, buttons=None):
+    """N/Y/A, or "injected"; use `macos_guarded` to know whether the input guard was in play."""
+    return macos_guarded(head, body, secs, run=run, sound=sound, buttons=buttons)[0]
+
+
+def macos_guarded(head, body, secs, run=subprocess.run, sound=True, buttons=None):
     if sound:
         try:
             subprocess.Popen(["afplay", "/System/Library/Sounds/Glass.aiff"],
@@ -72,25 +130,27 @@ def macos(head, body, secs, run=subprocess.run, sound=True, buttons=None):
     try:
         r = run([sys.executable, "-m", "browser_handler.osl.dialog", head, body, str(secs), *(buttons or ())],
                 capture_output=True, text=True, timeout=secs + 10, env=env)
-        ans = (r.stdout or "").strip()
-        if ans in LETTERS:
-            return ans
+        words = (r.stdout or "").split()
+        if words and words[0] == "injected":
+            return "injected", True
+        if words and words[0] in LETTERS:
+            return words[0], words[1:] == ["guarded"]
     except subprocess.TimeoutExpired:
-        return "N"  # the human already saw a dialog: no second one
+        return "N", False  # the human already saw a dialog: no second one
     except OSError:
         pass
-    # Native dialog unavailable (no PyObjC, error): AppleScript.
+    # Native dialog unavailable (no PyObjC, error): AppleScript, which has no input guard.
     try:
         r = run(["osascript", "-e", applescript(f"{head}\n{body}", secs, buttons)],
                 capture_output=True, text=True, timeout=secs + 10)
-        return _letter(r.stdout) if r.returncode == 0 else "N"
+        return (_letter(r.stdout) if r.returncode == 0 else "N"), False
     except (subprocess.TimeoutExpired, OSError):
-        return "N"
+        return "N", False
 
 
-def appkit(head, body, secs, buttons=None):
+def appkit(head, body, secs, buttons=None, guard=None):
     """Native NSAlert with n/y/a keys (Escape → N), no default Enter button, and a live countdown bar that
-    aborts the dialog (N) after `secs`."""
+    aborts the dialog (N) after `secs`. With a guard, Y and A need a real click or key: else "injected"."""
     from AppKit import (NSAlert, NSApplication, NSApplicationActivationPolicyAccessory, NSEvent, NSKeyDownMask,
                         NSModalPanelRunLoopMode, NSProgressIndicator, NSRunLoop, NSTextField, NSTimer, NSView)
     from Foundation import NSMakeRect, NSObject
@@ -100,6 +160,7 @@ def appkit(head, body, secs, buttons=None):
     if len(labels) > 2:
         keys["a"] = 1002
     deadline = time.monotonic() + float(secs)
+    by_key = []
 
     app = NSApplication.sharedApplication()
     app.setActivationPolicy_(NSApplicationActivationPolicyAccessory)
@@ -136,9 +197,13 @@ def appkit(head, body, secs, buttons=None):
         code = keys.get((event.charactersIgnoringModifiers() or "").lower())
         if code is None:
             return event
+        by_key.append(True)
         app.stopModalWithCode_(code)
-        return None
+        # With a guard the event goes on, so the source's own monitor records it whatever the monitor order
+        return event if guard is not None else None
 
+    if guard is not None:
+        guard.source.start()
     monitor = NSEvent.addLocalMonitorForEventsMatchingMask_handler_(NSKeyDownMask, on_key)
     alert.window().setLevel_(3)  # above normal windows
     target = BHDialogTick.alloc().init()
@@ -148,15 +213,24 @@ def appkit(head, body, secs, buttons=None):
     r = alert.runModal()
     timer.invalidate()
     NSEvent.removeMonitor_(monitor)
-    return {1000: "N", 1001: "Y", 1002: "A"}.get(r, "N")
+    letter = {1000: "N", 1001: "Y", 1002: "A"}.get(r, "N")
+    try:
+        if guard is not None and letter != "N" and not accept(guard, "key" if by_key else "click"):
+            return "injected"
+    finally:
+        if guard is not None:
+            guard.source.stop()
+    return letter
 
 
 def appkit_main(argv=None):
-    """`<headline> <body> <seconds> [labels…]` → prints N/Y/A; exits 1 without output on error
-    (AppleScript fallback)."""
+    """`<headline> <body> <seconds> [labels…]` → prints N/Y/A (plus " guarded" when the input guard vouched
+    for it) or "injected"; exits 1 without output on error (AppleScript fallback)."""
     argv = sys.argv[1:] if argv is None else argv
     try:
-        print(appkit(argv[0], argv[1], float(argv[2]), tuple(argv[3:]) or None))
+        guard = make_guard("appkit")
+        ans = appkit(argv[0], argv[1], float(argv[2]), tuple(argv[3:]) or None, guard=guard)
+        print(ans + (" guarded" if guard is not None and ans in LETTERS else ""))
     except Exception:
         return 1
     return 0
@@ -204,9 +278,9 @@ def linux_backends(which=shutil.which):
 
 # --- tkinter (Windows, Linux last resort) ---
 
-def tk(head, body, secs, tkmod=None, buttons=None):
+def tk(head, body, secs, tkmod=None, buttons=None, guard=None):
     """Three buttons (two without "always"), n/y/a keys, Escape or closing → N, N after `secs`, with a
-    live countdown."""
+    live countdown. With a guard, Y and A need a real click or key: else "injected"."""
     labels = _labels(buttons)
     letters = LETTERS[:len(labels)]
     try:
@@ -217,14 +291,16 @@ def tk(head, body, secs, tkmod=None, buttons=None):
         return "N"
     answer = ["N"]
 
-    def done(letter):
+    def done(letter, kind="click"):
+        if guard is not None and letter != "N" and not accept(guard, kind):
+            letter = "injected"
         answer[0] = letter
         root.destroy()
 
     def on_key(event):
         letter = (getattr(event, "char", "") or "").lower()
         if letter.upper() in letters:
-            done(letter.upper())
+            done(letter.upper(), "key")
 
     try:
         root.title(TITLE)
@@ -254,35 +330,72 @@ def tk(head, body, secs, tkmod=None, buttons=None):
         root.bell()
         root.lift()
         root.focus_force()
+        if guard is not None:
+            guard.source.start()
         root.mainloop()
     except Exception:
         return "N"
-    return _letter(answer[0])
+    finally:
+        if guard is not None:
+            try:
+                guard.source.stop()
+            except Exception:
+                pass
+    return "injected" if answer[0] == "injected" else _letter(answer[0])
 
 
 # --- Selection ---
 
-def ask(head, body, secs, platform=None, which=shutil.which, run=subprocess.run, tkmod=None, sound=True,
-        buttons=None):
-    """N/Y/A from the human on this OS. On Linux, a backend that cannot start yields to the next."""
+def _tk_importable(tkmod):
+    if tkmod is not None:
+        return True
+    try:
+        import tkinter  # noqa: F401
+        return True
+    except Exception:
+        return False
+
+
+def ask_guarded(head, body, secs, platform=None, which=shutil.which, run=subprocess.run, tkmod=None, sound=True,
+                buttons=None, make_guard=None):
+    """(answer, guarded): N/Y/A from the human on this OS, or "injected" when the input guard rejected the
+    Y/A. `guarded` tells whether the backend verified the input (the caller then asks the challenge for Y too
+    when it did not). On Linux a backend that cannot start yields to the next; tkinter with the guard is
+    preferred over zenity/kdialog."""
     key = platform_key(platform)
+    if make_guard is None:
+        real = platform_key() == key  # a simulated platform has no real event source
+        make_guard = lambda backend: globals()["make_guard"](backend) if real else None  # noqa: E731
     try:
         if key == "darwin":
-            return _letter(macos(head, body, secs, run=run, sound=sound, buttons=buttons))
+            ans, guarded = macos_guarded(head, body, secs, run=run, sound=sound, buttons=buttons)
+            return ("injected" if ans == "injected" else _letter(ans)), guarded
         if key == "windows":
-            return tk(head, body, secs, tkmod=tkmod, buttons=buttons)
+            guard = make_guard("tkinter")
+            return tk(head, body, secs, tkmod=tkmod, buttons=buttons, guard=guard), guard is not None
+        guard = make_guard("tkinter") if _tk_importable(tkmod) else None
+        if guard is not None:
+            return tk(head, body, secs, tkmod=tkmod, buttons=buttons, guard=guard), True
         for b in linux_backends(which):
             try:
                 if b == "zenity":
-                    return zenity(head, body, secs, run=run, buttons=buttons)
+                    return zenity(head, body, secs, run=run, buttons=buttons), False
                 if b == "kdialog":
-                    return kdialog(head, body, secs, run=run, buttons=buttons)
-                return tk(head, body, secs, tkmod=tkmod, buttons=buttons)
+                    return kdialog(head, body, secs, run=run, buttons=buttons), False
+                return tk(head, body, secs, tkmod=tkmod, buttons=buttons), False
             except OSError:
                 continue
     except Exception:
         pass
-    return "N"
+    return "N", False
+
+
+def ask(head, body, secs, platform=None, which=shutil.which, run=subprocess.run, tkmod=None, sound=True,
+        buttons=None):
+    """N/Y/A from the human on this OS (a guard-rejected answer counts as N)."""
+    ans, _ = ask_guarded(head, body, secs, platform=platform, which=which, run=run, tkmod=tkmod, sound=sound,
+                         buttons=buttons)
+    return ans if ans in LETTERS else "N"
 
 
 if __name__ == "__main__":
