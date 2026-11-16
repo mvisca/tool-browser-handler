@@ -14,7 +14,7 @@ it (registry $STATE/ports; clean does not free it). Port in use → start fails,
   browser-handler stop [instance|--all]             close it (no name: the only one running)
   browser-handler status [--json]     instances, pause, pending + other browsers with a debugging port
   browser-handler pause | resume      human in control: the proxy rejects every command / lets them through again
-  browser-handler whitelist [list|add M|rm M]   CDP methods approved without asking (M: Domain.method[*])
+  browser-handler whitelist [list|add M|rm M] [--site ORIGIN]   CDP methods approved without asking (M: Domain.method[*])
   browser-handler actions [n]         last n actions from the log (20)
   browser-handler use [browser]       show or set the default browser
   browser-handler list                supported browsers and which ones are installed

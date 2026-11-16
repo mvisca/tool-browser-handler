@@ -2,7 +2,7 @@
 import json
 import os
 
-from ..gate import Whitelist
+from ..gate import Whitelist, split_key
 from .common import METHOD_RE, die, load_config, matches, say
 
 
@@ -26,28 +26,42 @@ def resume(args):
 
 def whitelist(args):
     cfg = load_config()
+    args = list(args)
+    site = None
+    if "--site" in args:
+        i = args.index("--site")
+        if i + 1 >= len(args) or not args[i + 1]:
+            die("--site needs an origin (e.g. https://example.com)")
+        site = args[i + 1]
+        del args[i:i + 2]
     action = args[0] if args and args[0] else "list"
     m = args[1] if len(args) > 1 else ""
     seed = os.path.join(cfg.repo, "share", "whitelist.seed")
     if action == "list":
         for x in Whitelist(cfg.whitelist, seed).list():
-            print(x)
+            method, s = split_key(x)
+            print(f"{method}\t{s or 'any site'}")
     elif action in ("add", "rm"):
         if not matches(METHOD_RE, m):
             die(f"invalid method: '{m}' (format Domain.method, wildcard * only at the end)")
         wl = Whitelist(cfg.whitelist, seed)
+        label = f"{m} on {site}" if site else m
         if action == "add":
             try:
-                added = wl.add(m)
+                added = wl.add(m, site)
             except ValueError as e:
                 die(str(e))
-            print(f"{m} added" if added else f"{m} already present")
+            print(f"{label} added" if added else f"{label} already present")
         else:
-            if not wl.remove(m):
-                die(f"{m} is not in the whitelist")
-            print(f"{m} removed")
+            try:
+                removed = wl.remove(m, site)
+            except ValueError as e:
+                die(str(e))
+            if not removed:
+                die(f"{label} is not in the whitelist")
+            print(f"{label} removed")
     else:
-        die("usage: browser-handler whitelist [list|add <method>|rm <method>]")
+        die("usage: browser-handler whitelist [list|add <method> [--site ORIGIN]|rm <method> [--site ORIGIN]]")
     return 0
 
 
