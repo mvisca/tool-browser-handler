@@ -1,5 +1,5 @@
-"""`doctor [--instance NAME]`: read-only diagnosis, one OK/FAIL/WARN line per check and what to do
-on each FAIL. Exits 1 on any FAIL."""
+"""`doctor [--instance NAME] [--fix]`: diagnosis, one OK/FAIL/WARN line per check and what to do
+on each FAIL. Exits 1 on any FAIL. With --fix: checks, safe repairs (cli.repair), checks again."""
 import json
 import os
 import re
@@ -20,13 +20,16 @@ TRAY_NAMES = ("browser-handler-tray", "browser-handler-menubar")
 class Report:
     def __init__(self):
         self.fails = 0
+        self.keys = set()  # keys of the checks that failed (for repairs)
 
     def ok(self, msg):
         print(f"OK    {msg}")
 
-    def fail(self, msg):
+    def fail(self, msg, key=None):
         print(f"FAIL  {msg}")
         self.fails = 1
+        if key:
+            self.keys.add(key)
 
     def warn(self, msg):
         print(f"WARN  {msg}")
@@ -152,7 +155,7 @@ def check_icon(rep, plat=None, autostart=None, running=None):
         if up:
             rep.ok("icon running")
         else:
-            rep.fail(f"icon stopped → launchctl kickstart -k gui/{os.getuid()}/{MENUBAR_LABEL} (or rerun browser-handler setup)")
+            rep.fail(f"icon stopped → launchctl kickstart -k gui/{os.getuid()}/{MENUBAR_LABEL} (or rerun browser-handler setup)", key="icon")
         return
     if autostart is None:
         autostart = linux_autostart_entry() if plat == "linux" else windows_autostart_entry()
@@ -167,12 +170,12 @@ def check_icon(rep, plat=None, autostart=None, running=None):
         else:
             rep.fail(msg)
     else:
-        rep.fail("icon stopped → start browser-handler-tray (or rerun browser-handler setup)")
+        rep.fail("icon stopped → start browser-handler-tray (or rerun browser-handler setup)", key="icon")
 
 
 def doctor(args):
     cfg = load_config()
-    name = ""
+    name, fix = "", False
     i = 0
     while i < len(args):
         a = args[i]
@@ -184,20 +187,37 @@ def doctor(args):
         elif a.startswith("--instance="):
             name = a[len("--instance="):]
             i += 1
+        elif a == "--fix":
+            fix = True
+            i += 1
         else:
-            die("usage: browser-handler doctor [--instance NAME]")
+            die("usage: browser-handler doctor [--instance NAME] [--fix]")
+    if name and not matches(INST_RE, name):
+        die(f"invalid instance: {name}")
+    rep = diagnose(cfg, name)
+    if not fix:
+        return rep.fails
+    from . import repair
+    results = repair.run(cfg, rep, instance=name or None)
+    if not results:
+        print("OK    nothing to repair")
+    for status, msg in results:
+        print(repair.line(status, msg))
+    print()
+    return diagnose(cfg, name).fails
+
+
+def diagnose(cfg, name):
     # Read-only: instances(read_only=True) does not delete orphan files
     insts = {n: (n, p, pid, b) for n, p, pid, b in inst.instances(cfg, read_only=True)}
-    if name:
-        if not matches(INST_RE, name):
-            die(f"invalid instance: {name}")
-    else:
+    if not name:
         name = inst.default_browser(cfg)
         if not name:
             print("browser-handler doctor")
-            print(f"FAIL  {inst.choose_msg(cfg)}")
+            rep = Report()
+            rep.fail(inst.choose_msg(cfg))
             sys.stdout.flush()
-            return 1
+            return rep
         agent = procs.agent_pid(os.getppid(), root=True, sessions_dir=cfg.claude_sessions)
         if agent and f"{name}.s{agent[0]}" in insts:
             name = f"{name}.s{agent[0]}"
@@ -264,4 +284,4 @@ def doctor(args):
 
     check_icon(rep)
     sys.stdout.flush()
-    return rep.fails
+    return rep
