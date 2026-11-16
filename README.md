@@ -146,6 +146,19 @@ skill links, relaunch the icon (launchd / XDG autostart / HKCU Run). It never
 resumes a pause, edits the whitelist, removes port entries or cleans named
 profiles; those remain the user's. A second run does nothing.
 
+## Reporting problems
+
+`browser-handler doctor --report [--output FILE]` prints (or writes) a Markdown
+report for an issue: version/commit, OS, browsers installed, the `doctor`
+results and the tail of the relevant logs. It is anonymized: home paths,
+usernames, session names, URLs/hostnames and tab titles are redacted. Nothing
+is sent anywhere. When `doctor` shows a failure the skill does not cover, or
+you suggest an improvement, the agent drafts an issue from the report, searches
+open issues first and asks for your approval before running `gh issue create`
+on `mvisca-tfs/tool-browser-handler`. Without `gh`, open
+<https://github.com/mvisca-tfs/tool-browser-handler/issues/new> and paste the
+report.
+
 ## Instances and profiles
 
 Instance = browser + profile. `start chrome` uses the `default` profile
