@@ -41,6 +41,8 @@ it (registry $STATE/ports; clean does not free it). Port in use → start fails,
                                   instances, stale logs, CLI/skill links, icon, settings hooks), prints one FIXED/SKIP/FAIL
                                   line each and exits 0 when no FAIL remains; it never resumes, edits the whitelist or
                                   deletes named profiles
+  browser-handler doctor --report [--output FILE]   anonymized Markdown report (versions, doctor lines, log tails; no
+                                  paths, user, sessions, URLs or titles) to paste in a bug report; not combinable with --fix
   browser-handler -h | --help         this help
 Claude Code hooks (read the hook JSON from stdin):
   browser-handler session-start       register the session
