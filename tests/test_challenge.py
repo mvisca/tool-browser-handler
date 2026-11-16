@@ -1,27 +1,353 @@
+import random
 import types
 from unittest import mock
 
 import pytest
 
-from browser_handler.osl import challenge
-
-CODE = "407"
+from browser_handler.osl import challenge as ch
 
 
-@pytest.fixture(autouse=True)
-def fixed_code(monkeypatch):
-    monkeypatch.setattr(challenge, "new_code", lambda: CODE)
+class Clock:
+    def __init__(self, t=0.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+class Guard:
+    def __init__(self, ok=True):
+        self.ok, self.events = ok, []
+
+    def accept_click(self, event):
+        self.events.append(event)
+        return self.ok
 
 
 class Ev:
-    def __init__(self, x=0, y=0, keysym="", send_event=False):
-        self.x, self.y, self.keysym, self.send_event = x, y, keysym, send_event
+    def __init__(self, x=0, y=0):
+        self.x, self.y = x, y
 
+
+def make_flow(seed=1, guard=None, secs=60, zones=None):
+    clock = Clock()
+    f = ch.Flow(rng=random.Random(seed), clock=clock, secs=secs, guard=guard, zones=zones)
+    return f, clock
+
+
+def drag_to(f, pos, ev=None):
+    f.press(ch.knob_x(0), ch.TRACK_Y)
+    f.drag(ch.knob_x(pos))
+    return f.release(ev)
+
+
+def play_bars(f):
+    for z in list(f.zones):
+        assert drag_to(f, z) is None
+
+
+def start_final(seed=1, guard=None):
+    f, clock = make_flow(seed, guard)
+    play_bars(f)
+    assert f.step == 3
+    return f, clock
+
+
+# --- zones and positions ---
+
+def test_zones_three_in_range_and_each_different():
+    for seed in range(50):
+        z = ch.pick_zones(random.Random(seed))
+        assert len(z) == 3 and len(set(z)) == 3 and all(0 <= p < 10 for p in z)
+
+
+def test_position_geometry_roundtrip_and_clamp():
+    for p in range(10):
+        assert ch.position_at(ch.knob_x(p)) == p
+    assert ch.position_at(-100) == 0 and ch.position_at(10_000) == 9
+
+
+def test_zones_random_not_fixed():
+    assert len({tuple(ch.pick_zones(random.Random(s))) for s in range(30)}) > 5
+
+
+# --- bar rounds ---
+
+def test_release_in_zone_advances_and_springs_back():
+    f, _ = make_flow()
+    z = f.zones[0]
+    f.press(ch.knob_x(0), ch.TRACK_Y)
+    f.drag(ch.knob_x(z))
+    assert f.knob == ch.knob_x(z)
+    assert f.release() is None
+    assert f.step == 1 and f.knob == ch.knob_x(0)
+
+
+def test_release_outside_zone_is_wrong():
+    f, _ = make_flow()
+    bad = (f.zones[0] + 3) % 10
+    assert drag_to(f, bad) == "wrong"
+
+
+def test_release_without_grabbing_knob_does_nothing():
+    f, _ = make_flow()
+    f.press(ch.knob_x(5), ch.TRACK_Y + 100)  # far from the knob
+    f.drag(ch.knob_x(5))
+    assert f.release() is None and f.step == 0 and f.knob == ch.knob_x(0)
+
+
+def test_drag_clamped_to_track():
+    f, _ = make_flow()
+    f.press(ch.knob_x(0), ch.TRACK_Y)
+    f.drag(10_000)
+    assert f.knob == ch.knob_x(9)
+    f.drag(-10_000)
+    assert f.knob == ch.knob_x(0)
+
+
+def test_guard_rejection_on_bar_release_is_injected():
+    g = Guard(False)
+    f, _ = make_flow(guard=g)
+    ev = Ev()
+    assert drag_to(f, f.zones[0], ev) == "injected"
+    assert g.events == [ev]
+
+
+def test_three_good_rounds_reach_final():
+    f, _ = make_flow()
+    play_bars(f)
+    assert f.step == 3 and f.field is not None
+
+
+# --- OK schedule ---
+
+def test_schedule_period_and_visibility():
+    s = ch.OkSchedule(random.Random(3))
+    starts = s.starts_until(60)
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    assert gaps and all(2.2 <= g <= 3.0 for g in gaps)
+    a = starts[0]
+    assert not s.visible(a - 0.01) and s.visible(a) and s.visible(a + 0.19) and not s.visible(a + 0.21)
+
+
+def test_schedule_validity_window_up_to_08_after_ok():
+    s = ch.OkSchedule(random.Random(3))
+    a = s.starts_until(10)[0]
+    assert s.valid(a) and s.valid(a + 0.2 + 0.8)
+    assert not s.valid(a + 0.2 + 0.81) and not s.valid(a - 0.01)
+
+
+def test_schedule_flash_rate_below_three_per_second():
+    s = ch.OkSchedule(random.Random(9))
+    starts = s.starts_until(100)
+    assert min(b - a for a, b in zip(starts, starts[1:])) >= 2.2
+
+
+def test_schedule_phase_differs_by_seed():
+    assert len({ch.OkSchedule(random.Random(s)).starts_until(5)[0] for s in range(10)}) > 3
+
+
+# --- field physics ---
+
+def test_balls_stay_inside_box_over_time():
+    fl = ch.Field(random.Random(5), 0.0)
+    t = 0.0
+    for _ in range(2000):
+        t += 1 / 60
+        fl.step(t)
+        for b in fl.balls:
+            assert 0 <= b.x <= ch.BOX_W - ch.BTN_W and 0 <= b.y <= ch.BOX_H - ch.BTN_H
+
+
+def test_border_bounce_reverses_and_randomizes_angle():
+    angles = set()
+    for seed in range(8):
+        fl = ch.Field(random.Random(seed), 0.0)
+        b = fl.balls[0]
+        b.x, b.y, b.angle, b.speed = 0.5, 100.0, 3.14159, 200.0  # moving left into the wall
+        b.next_change = 99
+        for o in fl.balls[1:]:
+            o.x, o.y, o.speed, o.next_change = ch.BOX_W - ch.BTN_W, 0.0, 0.0, 99
+        fl.step(0.05)
+        assert b.dx() >= 0
+        angles.add(round(b.angle, 3))
+    assert len(angles) > 3
+
+
+def test_collision_separates_and_flips_direction():
+    fl = ch.Field(random.Random(1), 0.0)
+    a, b, c = fl.balls
+    for o in fl.balls:
+        o.speed, o.next_change = 100.0, 99
+    a.x, a.y, a.angle = 100.0, 50.0, 0.0
+    b.x, b.y, b.angle = 100 + ch.BTN_W - 10, 50.0, 3.14159
+    c.x, c.y, c.angle = 10.0, 190.0, 0.0
+    fl.step(0.001)
+    assert a.dx() <= 0 < b.dx()
+    assert not ch.overlap(a, b)
+
+
+def test_speed_changes_every_04_to_1_seconds_and_stays_bounded():
+    fl = ch.Field(random.Random(2), 0.0)
+    b = fl.balls[0]
+    seen_changes, last = [], b.next_change
+    assert 0.4 <= last <= 1.0
+    t = 0.0
+    speeds = set()
+    for _ in range(1200):
+        t += 1 / 60
+        fl.step(t)
+        speeds.add(round(b.speed, -1))
+        assert ch.SPEED_MIN <= b.speed <= ch.SPEED_MAX
+        if b.next_change != last:
+            seen_changes.append(b.next_change - last)
+            last = b.next_change
+    assert seen_changes and all(0.4 - 1e-9 <= d <= 1.02 for d in seen_changes)
+    assert len(speeds) > 3
+
+
+# --- final step ---
+
+def real_button(f):
+    return f.field.balls[f.real]
+
+
+def click_ball(f, i, ev=None):
+    b = f.field.balls[i]
+    return f.click(b.x + ch.BTN_W / 2 + ch.BOX_X, b.y + ch.BTN_H / 2 + ch.BOX_Y, ev)
+
+
+def test_only_real_button_ever_has_text():
+    f, clock = start_final()
+    seen = set()
+    for _ in range(600):
+        clock.t += 1 / 30
+        f.tick(clock())
+        texts = [it for it in f.scene() if it[0] == "text" and it[3] == ch.T("ok")]
+        seen.add(len(texts))
+        assert len(texts) <= 1
+    assert seen == {0, 1}
+
+
+def test_click_real_within_window_is_ok():
+    f, clock = start_final()
+    a = f.schedule.starts_until(20)[0]
+    clock.t = f.final_t0 + a + 0.5
+    f.field.step(clock.t)
+    assert click_ball(f, f.real) == "ok"
+
+
+def test_click_real_outside_window_is_wrong():
+    f, clock = start_final()
+    a = f.schedule.starts_until(20)[0]
+    clock.t = f.final_t0 + a + 1.5
+    f.field.step(clock.t)
+    assert click_ball(f, f.real) == "wrong"
+
+
+def test_click_decoy_is_wrong_even_while_ok_is_showing():
+    f, clock = start_final()
+    a = f.schedule.starts_until(20)[0]
+    clock.t = f.final_t0 + a + 0.1
+    f.field.step(clock.t)
+    decoy = (f.real + 1) % 3
+    assert click_ball(f, decoy) == "wrong"
+
+
+def test_click_on_empty_box_is_ignored():
+    f, _ = start_final()
+    for b in f.field.balls:
+        b.x, b.y = 0.0, 0.0
+    assert f.click(ch.BOX_X + ch.BOX_W - 2, ch.BOX_Y + ch.BOX_H - 2) is None
+
+
+def test_guard_on_final_click_is_injected():
+    g = Guard(True)
+    f, clock = start_final(guard=g)
+    g.ok = False
+    ev = Ev()
+    assert click_ball(f, f.real, ev) == "injected"
+    assert g.events[-1] is ev
+
+
+def test_final_times_out_after_8_seconds():
+    f, clock = start_final()
+    clock.t = f.final_t0 + ch.FINAL_SECS - 0.01
+    assert f.tick(clock()) is None
+    clock.t = f.final_t0 + ch.FINAL_SECS
+    assert f.tick(clock()) == "timeout"
+
+
+def test_overall_deadline_caps_the_final_step():
+    f, clock = make_flow(secs=5)
+    play_bars(f)
+    clock.t = 5.0
+    assert f.tick(clock()) == "timeout"
+
+
+def test_bars_time_out_at_overall_secs():
+    f, clock = make_flow(secs=5)
+    clock.t = 5.0
+    assert f.tick(clock()) == "timeout"
+
+
+def test_blind_guess_probability_is_one_in_3000():
+    assert ch.GUESS_ODDS == 3000
+
+
+# --- scene (display list) ---
+
+def test_scene_bar_has_no_text_labels_on_bar_and_green_ring_below_knob():
+    f, _ = make_flow()
+    sc = f.scene()
+    assert not [i for i in sc if i[0] == "text" and i[3] in ("0", "YES", "target")]
+    kinds = [i[0] for i in sc]
+    ring = next(i for i, it in enumerate(sc) if it[0] == "ring")
+    knob = next(i for i, it in enumerate(sc) if it[0] == "oval" and it[5] == "knob")
+    assert ring < knob
+    assert kinds.count("tick") == 10
+    _, cx, cy, r, color, width = sc[ring]
+    assert cx == ch.knob_x(f.zones[0]) and r == ch.KNOB_R == 22 and color == ch.GREEN and width == 3
+
+
+def test_scene_progress_dots_colors():
+    f, _ = make_flow()
+    dots = lambda: [it[4] for it in f.scene() if it[0] == "oval" and it[3] == ch.DOT_R]
+    assert dots() == [ch.BLUE, ch.GRAY, ch.GRAY]
+    drag_to(f, f.zones[0])
+    assert dots() == [ch.GREEN, ch.BLUE, ch.GRAY]
+
+
+def test_scene_time_bar_turns_orange_under_25_percent():
+    f, clock = start_final()
+    bar = lambda: next(it for it in f.scene() if it[0] == "rrect" and it[7] == "timebar")
+    clock.t = f.final_t0 + 1
+    f.tick(clock())
+    assert bar()[6] == ch.BLUE
+    clock.t = f.final_t0 + ch.FINAL_SECS * 0.8
+    f.tick(clock())
+    assert bar()[6] == ch.ORANGE
+
+
+def test_palette_and_texts():
+    assert (ch.BG, ch.PANEL, ch.TRACK, ch.BLUE, ch.GREEN) == ("#1c1c1e", "#2c2c2e", "#48484a", "#0a84ff", "#30d158")
+    assert ch.T("title_bar") == "Drag the knob to the green ring"
+    assert ch.T("title_final") == "Click the button that says OK"
+    assert ch.T("window") == "Confirm it is you"
+    assert ch.T("footer") == "The knob returns to zero when you let go"
+
+
+def test_notice_text_replaces_or_drops_code():
+    assert ch.notice_text("Careful {code}!") == "Careful !"
+    assert ch.notice_text("Careful") == "Careful"
+
+
+# --- tkinter layer ---
 
 class FakeCanvas:
     def __init__(self, parent=None, width=0, height=0, **kw):
         self.width, self.height = width, height
-        self.items = []  # (kind, args)
+        self.items = []
         self.binds = {}
 
     def pack(self, *a, **kw):
@@ -30,33 +356,31 @@ class FakeCanvas:
     def bind(self, seq, fn):
         self.binds[seq] = fn
 
-    def create_rectangle(self, *a, **kw):
-        self.items.append(("rectangle", a))
+    def delete(self, *a):
+        self.items = []
+
+    def _add(self, kind, a, kw):
+        self.items.append((kind, a, kw))
         return len(self.items)
 
-    def create_text(self, *a, **kw):
-        self.items.append(("text", a))
-        return len(self.items)
+    def create_rectangle(self, *a, **kw):
+        return self._add("rectangle", a, kw)
+
+    def create_arc(self, *a, **kw):
+        return self._add("arc", a, kw)
+
+    def create_oval(self, *a, **kw):
+        return self._add("oval", a, kw)
 
     def create_line(self, *a, **kw):
-        self.items.append(("line", a))
-        return len(self.items)
+        return self._add("line", a, kw)
 
-    def delete(self, *a):
-        pass
-
-    def coords(self, *a):
-        pass
-
-    def itemconfig(self, *a, **kw):
-        pass
-
-    def kinds(self):
-        return [k for k, _ in self.items]
+    def create_text(self, *a, **kw):
+        return self._add("text", a, kw)
 
 
 class FakeTk:
-    """tkinter stand-in; `script(fake)` runs inside mainloop to drive the dialog."""
+    TkVersion = 8.6
 
     def __init__(self, script=None):
         self.script = script
@@ -66,7 +390,6 @@ class FakeTk:
         self.canvases = []
         self.labels = []
         self.buttons = {}
-        self.widget_binds = {}
         fake = self
 
         class Widget:
@@ -79,8 +402,8 @@ class FakeTk:
             def pack(self, *a, **kw):
                 pass
 
-            def bind(self, seq, fn):
-                fake.widget_binds[(self.text, seq)] = fn
+            def bind(self, *a):
+                pass
 
             def config(self, text=None, **kw):
                 if text is not None:
@@ -98,12 +421,15 @@ class FakeTk:
         return self
 
     def title(self, t):
-        pass
+        self.window_title = t
 
     def attributes(self, *a):
         pass
 
     def resizable(self, *a):
+        pass
+
+    def configure(self, **kw):
         pass
 
     def bind(self, seq, fn):
@@ -131,236 +457,103 @@ class FakeTk:
         if self.script:
             self.script(self)
 
-    # helpers for scripts
-    def sliders(self):
-        return [c for c in self.canvases if c.width == challenge.SLIDER_W]
-
-    def code_canvases(self):
-        return [c for c in self.canvases if c.width == challenge.CODE_W]
+    def stage(self):
+        return self.canvases[0]
 
     def texts(self):
         return [w.text for w in self.labels if w.text]
 
 
-def run(script, **kw):
+def run(script, clock=None, **kw):
     tk = FakeTk(script)
     kw.setdefault("platform", "linux")
-    r = challenge.ask("Allow always?", "Page.navigate on x", 30, tkmod=tk, **kw)
+    clock = clock or Clock()
+    r = ch.ask("Allow always?", "Page.navigate on x", 30, tkmod=tk, clock=clock, rng=random.Random(4), **kw)
     return r, tk
 
 
-def click(tk, row, digit):
-    tk.sliders()[row].binds["<Button-1>"](Ev(x=challenge.tick_x(digit)))
+def frame(tk, clock, dt=1 / 30):
+    clock.t += dt
+    ms, fn = tk.after_calls.pop()
+    fn()
 
 
-def set_code(tk, code=CODE):
-    for row, d in enumerate(code):
-        click(tk, row, int(d))
+def test_tk_drag_flow_and_timeout():
+    clock = Clock()
 
-
-def test_real_new_code_shape():
-    seen = {challenge.random_code() for _ in range(200)}
-    assert all(len(c) == 3 and c.isdigit() for c in seen)
-    assert len(seen) > 20
-
-
-def test_three_sliders_zero_to_nine():
     def script(tk):
-        assert len(tk.sliders()) == 3
-        for s in tk.sliders():
-            assert sum(1 for k, _ in s.items if k == "text") >= 10  # labeled ticks 0-9
-        assert [t for t in tk.texts() if t.startswith("now:")] == ["now: 0"] * 3
-        tk.buttons["Cancel"]()
+        st = tk.stage()
+        zones = ch.pick_zones(random.Random(4))
+        for z in zones:
+            st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
+            st.binds["<B1-Motion>"](Ev(ch.knob_x(z), ch.TRACK_Y))
+            st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(z), ch.TRACK_Y))
+            frame(tk, clock)
+        clock.t += 100
+        frame(tk, clock, 0)
 
-    assert run(script)[0] == "cancel"
+    r, tk = run(script, clock)
+    assert r == "timeout" and tk.destroyed
+    assert tk.window_title == "Confirm it is you"
 
 
-def test_digit_geometry_roundtrip():
-    for d in range(10):
-        assert challenge.digit_at(challenge.tick_x(d)) == d
-    assert challenge.digit_at(-50) == 0 and challenge.digit_at(10_000) == 9
-
-
-def test_code_drawn_as_rectangles_not_text():
+def test_tk_wrong_release():
     def script(tk):
-        (code,) = tk.code_canvases()
-        assert set(code.kinds()) == {"rectangle"}
-        assert len(code.items) >= 3 * 2  # at least segments for each digit
-        tk.buttons["Cancel"]()
-
-    run(script)
-    assert not any(CODE in t for t in run(lambda tk: tk.buttons["Cancel"]())[1].texts())
-
-
-def test_seven_segment_digits_are_distinct():
-    shapes = {challenge.SEGMENTS[d] for d in range(10)}
-    assert len(shapes) == 10
-
-
-def test_hover_previews_without_changing_value():
-    def script(tk):
-        tk.sliders()[1].binds["<Motion>"](Ev(x=challenge.tick_x(6)))
-        assert tk.texts().count("now: 0") + sum(t.startswith("now: 0") for t in tk.texts()) >= 3
-        assert not any(t.startswith("now: 6") for t in tk.texts())
-        tk.sliders()[1].binds["<Leave>"](Ev())
-        set_code(tk, "000")
-        tk.buttons["Confirm"]()
+        st = tk.stage()
+        zone = ch.pick_zones(random.Random(4))[0]
+        bad = (zone + 4) % 10
+        st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
+        st.binds["<B1-Motion>"](Ev(ch.knob_x(bad), ch.TRACK_Y))
+        st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(bad), ch.TRACK_Y))
 
     assert run(script)[0] == "wrong"
 
 
-def test_hover_alone_does_not_confirm_code():
-    def script(tk):
-        for row, d in enumerate(CODE):
-            tk.sliders()[row].binds["<Motion>"](Ev(x=challenge.tick_x(int(d))))
-        tk.buttons["Confirm"]()
-
-    assert run(script)[0] == "wrong"
-
-
-def test_click_sets_value_and_confirm_ok():
-    def script(tk):
-        set_code(tk)
-        assert "now: 7" in tk.texts()
-        tk.buttons["Confirm"]()
-
-    assert run(script)[0] == "ok"
-
-
-def test_wrong_code_is_wrong_single_attempt():
-    def script(tk):
-        set_code(tk, "408")
-        tk.buttons["Confirm"]()
-        assert tk.destroyed
-
-    assert run(script)[0] == "wrong"
-
-
-def test_confirm_with_nothing_set_is_wrong_not_blocked():
-    assert run(lambda tk: tk.buttons["Confirm"]())[0] == "wrong"
-
-
-def test_arrow_keys_reach_code():
-    def script(tk):
-        for _ in range(4):
-            tk.binds["<Right>"](Ev())
-        tk.binds["<Down>"](Ev())
-        tk.binds["<Down>"](Ev())
-        for _ in range(7):
-            tk.binds["<Right>"](Ev())
-        tk.buttons["Confirm"]()
-
-    assert run(script)[0] == "ok"
-
-
-def test_arrow_keys_ignored_when_synthetic():
-    def script(tk):
-        for _ in range(4):
-            tk.binds["<Right>"](Ev(send_event=True))
-        tk.binds["<Down>"](Ev())
-        tk.binds["<Down>"](Ev())
-        for _ in range(7):
-            tk.binds["<Right>"](Ev(send_event=True))
-        tk.buttons["Confirm"]()
-
-    assert run(script)[0] == "wrong"
-
-
-def test_arrow_keys_clamped_to_0_9():
-    def script(tk):
-        tk.binds["<Left>"](Ev())
-        for _ in range(20):
-            tk.binds["<Right>"](Ev())
-        assert "now: 9" in tk.texts()
-        tk.buttons["Confirm"]()
-
-    run(script)
-
-
-def test_cancel_button_escape_and_close():
-    assert run(lambda tk: tk.buttons["Cancel"]())[0] == "cancel"
-    assert run(lambda tk: tk.binds["<Escape>"](Ev()))[0] == "cancel"
-    assert run(lambda tk: tk.binds["WM_DELETE_WINDOW"]())[0] == "cancel"
-
-
-def test_timeout():
-    assert run(lambda tk: tk.after_calls[0][1]())[0] == "timeout"
-    tk = FakeTk(lambda t: None)
-    challenge.ask("h", "d", 30, tkmod=tk, platform="linux")
-    assert tk.after_calls[0][0] == 30000
-
-
-def test_countdown_text_and_bar_update():
-    def script(tk):
-        assert any(t.startswith("Auto-deny in 0:30") for t in tk.texts())
-        tk.after_calls[1][1]()  # tick
-        tk.buttons["Cancel"]()
-
-    run(script)
-
-
-class Guard:
-    def __init__(self, ok):
-        self.ok = ok
-        self.events = []
-
-    def accept_click(self, event):
-        self.events.append(event)
-        return self.ok
-
-
-def test_guard_rejecting_confirm_is_injected():
+def test_tk_guard_rejection_is_injected():
     g = Guard(False)
 
     def script(tk):
-        set_code(tk)
-        tk.buttons["Confirm"]()
+        st = tk.stage()
+        z = ch.pick_zones(random.Random(4))[0]
+        st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
+        st.binds["<B1-Motion>"](Ev(ch.knob_x(z), ch.TRACK_Y))
+        st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(z), ch.TRACK_Y))
 
     assert run(script, guard=g)[0] == "injected"
     assert len(g.events) == 1
 
 
-def test_guard_accepting_confirm_is_ok():
-    g = Guard(True)
-
+def test_tk_draws_with_arcs_no_outline():
     def script(tk):
-        set_code(tk)
-        tk.buttons["Confirm"]()
-
-    assert run(script, guard=g)[0] == "ok"
-
-
-def test_injected_beats_wrong():
-    def script(tk):
-        set_code(tk, "000")
-        tk.buttons["Confirm"]()
-
-    assert run(script, guard=Guard(False))[0] == "injected"
-
-
-def test_notice_hides_code_box_and_shows_code_in_text():
-    def script(tk):
-        assert tk.code_canvases() == []
-        assert any("Read this: {code}".replace("{code}", CODE) in t for t in tk.texts())
-        tk.buttons["Cancel"]()
-
-    run(script, notice="Read this: {code}")
-
-
-def test_notice_without_placeholder_appends_code():
-    def script(tk):
-        assert any("Injected input detected" in t and CODE in t for t in tk.texts())
-        tk.buttons["Cancel"]()
-
-    run(script, notice="Injected input detected")
-
-
-def test_no_notice_code_not_in_any_text():
-    def script(tk):
-        assert not any(CODE in t for t in tk.texts())
+        items = tk.stage().items
+        assert any(k == "arc" for k, _, _ in items)
+        assert all(kw.get("outline", "") in ("", None) or k == "oval" for k, _, kw in items)
         tk.buttons["Cancel"]()
 
     run(script)
+
+
+def test_tk_cancel_escape_and_close():
+    assert run(lambda tk: tk.buttons["Cancel"]())[0] == "cancel"
+    assert run(lambda tk: tk.binds["<Escape>"](None))[0] == "cancel"
+    assert run(lambda tk: tk.binds["WM_DELETE_WINDOW"]())[0] == "cancel"
+
+
+def test_tk_notice_is_shown_and_same_flow():
+    def script(tk):
+        assert any("Careful" in str(kw.get("text")) for _, _, kw in tk.stage().items)
+        tk.buttons["Cancel"]()
+
+    run(script, notice="Careful {code}")
+
+
+def test_tk_that_cannot_draw_is_cancel():
+    class Old(FakeTk):
+        TkVersion = 8.5
+
+    tk = Old(lambda t: pytest.fail("window opened"))
+    assert not ch.can_draw(Old(), "darwin") and ch.can_draw(Old(), "linux") and ch.can_draw(FakeTk(), "darwin")
+    assert ch.tk("h", "d", 30, tkmod=Old(), platform="darwin", clock=Clock(), rng=random.Random(1)) == "cancel"
 
 
 def test_no_tk_or_no_display_is_cancel():
@@ -368,37 +561,36 @@ def test_no_tk_or_no_display_is_cancel():
         def Tk(self):
             raise RuntimeError("no display")
 
-    assert challenge.ask("h", "d", 30, tkmod=Broken(), platform="linux") == "cancel"
-    assert challenge.ask("h", "d", 30, tkmod=Broken(), platform="win32") == "cancel"
+    assert ch.ask("h", "d", 30, tkmod=Broken(), platform="linux") == "cancel"
+    assert ch.ask("h", "d", 30, tkmod=Broken(), platform="win32") == "cancel"
 
 
 def test_linux_never_uses_appkit(monkeypatch):
-    monkeypatch.setattr(challenge, "appkit", lambda *a, **k: pytest.fail("appkit on linux"))
+    monkeypatch.setattr(ch, "appkit", lambda *a, **k: pytest.fail("appkit on linux"))
     assert run(lambda tk: tk.buttons["Cancel"](), platform="linux")[0] == "cancel"
 
 
 def test_darwin_uses_appkit_and_failure_is_cancel(monkeypatch):
     seen = {}
 
-    def fake(head, detail, secs, code, guard=None, notice=None, ak=None):
-        seen.update(head=head, code=code)
+    def fake(head, detail, secs, guard=None, notice=None, ak=None, **kw):
+        seen.update(head=head)
         return "ok"
 
-    monkeypatch.setattr(challenge, "appkit", fake)
-    assert challenge.ask("h", "d", 30, platform="darwin") == "ok"
-    assert seen == {"head": "h", "code": CODE}
+    monkeypatch.setattr(ch, "appkit", fake)
+    assert ch.ask("h", "d", 30, platform="darwin") == "ok"
+    assert seen == {"head": "h"}
 
     def boom(*a, **k):
         raise ImportError("no PyObjC")
 
-    monkeypatch.setattr(challenge, "appkit", boom)
-    assert challenge.ask("h", "d", 30, platform="darwin") == "cancel"
+    monkeypatch.setattr(ch, "appkit", boom)
+    assert ch.ask("h", "d", 30, platform="darwin") == "cancel"
 
 
 # --- AppKit layer with an injectable module ---
 
-def fake_appkit(run_code, event=None):
-    """Namespace standing in for AppKit/Foundation: records views, returns run_code from runModal."""
+def fake_appkit(run_code):
     ns = types.SimpleNamespace()
 
     class NSObject:
@@ -409,40 +601,23 @@ def fake_appkit(run_code, event=None):
         def init(self):
             return self
 
-    ns.NSObject = NSObject
-    for name in ("NSAlert", "NSApplication", "NSEvent", "NSTextField", "NSView", "NSSlider", "NSImage",
-                 "NSImageView", "NSProgressIndicator", "NSTimer", "NSRunLoop", "NSTrackingArea",
-                 "NSFont", "NSColor", "NSString", "NSModalPanelRunLoopMode", "NSKeyDownMask"):
+    class NSView(NSObject):
+        def initWithFrame_(self, frame):
+            return self
+
+    ns.NSObject, ns.NSView = NSObject, NSView
+    for name in ("NSApplication", "NSEvent", "NSWindow", "NSColor", "NSBezierPath", "NSFont", "NSString",
+                 "NSTimer", "NSRunLoop", "NSModalPanelRunLoopMode", "NSKeyDownMask", "NSTextField"):
         setattr(ns, name, mock.MagicMock(name=name))
     ns.NSMakeRect = lambda *a: a
-    ns.NSMakeSize = lambda *a: a
-    alert = ns.NSAlert.alloc.return_value.init.return_value
-    alert.runModal.side_effect = lambda: run_code
+    ns.NSMakePoint = lambda *a: a
     app = ns.NSApplication.sharedApplication.return_value
-    app.currentEvent.return_value = event
-    ns.alert, ns.app = alert, app
+    app.runModalForWindow_.side_effect = lambda w: run_code
+    ns.app = app
     return ns
 
 
-def test_appkit_confirm_ok_wrong_cancel_timeout():
-    # NSAlertFirstButtonReturn = 1000 (Confirm), 1001 (Cancel); abortModal = -1001
-    assert challenge.appkit("h", "d", 30, "123", ak=fake_appkit(1000)) == "wrong"
-    assert challenge.appkit("h", "d", 30, "000", ak=fake_appkit(1000)) == "ok"
-    assert challenge.appkit("h", "d", 30, "000", ak=fake_appkit(1001)) == "cancel"
-    assert challenge.appkit("h", "d", 30, "000", ak=fake_appkit(-1001)) == "timeout"
-
-
-def test_appkit_guard_rejection_is_injected():
-    ev = object()
-    g = Guard(False)
-    assert challenge.appkit("h", "d", 30, "123", guard=g, ak=fake_appkit(1000, event=ev)) == "injected"
-    assert g.events == [ev]
-
-
-def test_appkit_notice_hides_code_image():
-    ak = fake_appkit(1001)
-    challenge.appkit("h", "d", 30, "123", notice="Careful {code}", ak=ak)
-    assert ak.NSImageView.alloc.called is False
-    ak2 = fake_appkit(1001)
-    challenge.appkit("h", "d", 30, "123", ak=ak2)
-    assert ak2.NSImageView.alloc.called is True
+def test_appkit_result_mapping():
+    # AppKit stop codes: 1 = flow verdict stored by the view, -1001 = abort (timeout), anything else = cancel
+    assert ch.appkit("h", "d", 30, ak=fake_appkit(-1001)) == "timeout"
+    assert ch.appkit("h", "d", 30, ak=fake_appkit(0)) == "cancel"

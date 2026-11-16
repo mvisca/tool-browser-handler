@@ -1,228 +1,388 @@
-"""Three-slider confirmation challenge. `ask(...)` returns "ok", "wrong", "cancel", "timeout" or "injected".
+"""Confirmation challenge. `ask(...)` returns "ok", "wrong", "cancel", "timeout" or "injected".
 
-The human must set three sliders (0-9, stacked vertically) to a random 3-digit code drawn as an image in
-another area of the dialog (no text a script could read from the widget tree). Hovering a tick only previews
-it, a click sets it, arrow keys move the focused slider (only from a real key event). "Confirm" is always
-enabled and there is a single attempt: a wrong code is "wrong". `guard.accept_click(event)` (see inputguard)
-vetoes a confirm click that has no real mouse event: "injected".
+Three bar drags, then a moving-button final step (blind-guess odds 1/10 x 1/10 x 1/10 x 1/3 = 1 in 3000):
 
-With `notice`, the code is shown only inside the notice text ("{code}" is replaced, or the code is appended)
-and the code box is hidden.
+1. A knob sits at zero on a bar with 10 positions; one position is lit as a green ring (random, different
+   each round). The knob springs back on release; releasing outside the ring is "wrong".
+2. Three identical buttons bounce and collide in a box. Only the real one ever prints text ("OK", 0.2 s every
+   2.2-3.0 s, own phase); a click counts up to 0.8 s after it showed OK. Any other click is "wrong". 8 s total.
 
-- macOS: AppKit (NSSlider with tick marks, NSTrackingArea for hover).
-- Windows and Linux: tkinter (Canvas sliders). No tkinter or no display: "cancel".
+The ring and the OK text are drawn on a canvas, never as widget text. `guard.accept_click(event)` (see
+inputguard) vetoes a release or final click without a real mouse event: "injected".
+
+All drawing comes from `Flow.scene()` (a display list), so the logic is testable without a toolkit.
+
+- macOS: AppKit (custom NSView). Windows and Linux: tkinter Canvas. No GUI, or a Tk that cannot draw: "cancel".
 """
+import math
+import random
 import secrets
 import time
 import types
 
 from browser_handler.osl import platform_key
-from browser_handler.osl.dialog import TITLE, countdown_text, progress_bar
+from browser_handler.osl.dialog import countdown_text
 
-SLIDER_W, SLIDER_H = 300, 46
-TICK_X0, TICK_STEP = 20, 29
-CODE_W, CODE_H = 150, 56
-DIGIT_W, DIGIT_H, SEG = 34, 48, 6
-
-# 7-segment layout of each digit
-SEGMENTS = {0: "abcdef", 1: "bc", 2: "abdeg", 3: "abcdg", 4: "bcfg", 5: "acdfg", 6: "acdefg", 7: "abc",
-            8: "abcdefg", 9: "abcdfg"}
-
-
-def random_code():
-    return "".join(str(secrets.randbelow(10)) for _ in range(3))
+TEXTS = {
+    "window": "Confirm it is you",
+    "title_bar": "Drag the knob to the green ring",
+    "title_final": "Click the button that says OK",
+    "step": "Step {n} of 4",
+    "footer": "The knob returns to zero when you let go",
+    "ok": "OK",
+    "cancel": "Cancel",
+}
 
 
-def new_code():
-    return random_code()
+def T(key, **kw):
+    return TEXTS[key].format(**kw) if kw else TEXTS[key]
 
 
-def tick_x(digit):
-    return TICK_X0 + TICK_STEP * digit
+BG, PANEL, TRACK, TEXT, MUTED = "#1c1c1e", "#2c2c2e", "#48484a", "#f5f5f7", "#98989d"
+BLUE, GREEN, ORANGE, BOX_FILL, BTN_FILL, GRAY = "#0a84ff", "#30d158", "#ff9f0a", "#242427", "#3a3a3d", "#48484a"
+FONT = "Helvetica Neue"
+
+W, H = 520, 300
+BOX_X, BOX_Y, BOX_W, BOX_H = 24, 84, 472, 170
+BTN_W, BTN_H, BTN_R = 104, 56, 8
+X0, X1 = 72, 448
+STEP = (X1 - X0) / 9
+TRACK_Y, TRACK_H = BOX_Y + 85, 10
+KNOB_R, RING_W, DOT_R = 22, 3, 5
+
+FINAL_SECS, OK_SHOW, OK_GRACE = 8.0, 0.2, 0.8
+PERIOD = (2.2, 3.0)
+SPEED_MIN, SPEED_MAX, ACCEL = 90.0, 300.0, 250.0
+CHANGE = (0.4, 1.0)
+SUBSTEP = 1 / 60
+GUESS_ODDS = 10 * 10 * 10 * 3
 
 
-def digit_at(x):
-    return max(0, min(9, round((x - TICK_X0) / TICK_STEP)))
+def knob_x(pos):
+    return X0 + STEP * pos
 
 
-def notice_text(notice, code):
-    return notice.replace("{code}", code) if "{code}" in notice else f"{notice}\nCode: {code}"
+def position_at(x):
+    return max(0, min(9, round((x - X0) / STEP)))
 
 
-def segment_rects(digit, x0, y0):
-    """Rectangles (x1, y1, x2, y2) of the lit segments of `digit` inside a DIGIT_W x DIGIT_H cell."""
-    w, h, t = DIGIT_W, DIGIT_H, SEG
-    mid = h // 2
-    boxes = {"a": (t, 0, w - t, t), "b": (w - t, t, w, mid), "c": (w - t, mid, w, h - t),
-             "d": (t, h - t, w - t, h), "e": (0, mid, t, h - t), "f": (0, t, t, mid),
-             "g": (t, mid - t // 2, w - t, mid + t // 2)}
-    return [(x0 + a, y0 + b, x0 + c, y0 + d) for s in SEGMENTS[digit] for a, b, c, d in [boxes[s]]]
+def pick_zones(rng):
+    return rng.sample(range(10), 3)
 
 
-class Core:
-    """UI-independent state: slider values, previews, focus and the verdict."""
-
-    def __init__(self, code):
-        self.code = code
-        self.values = [0, 0, 0]
-        self.preview = [None, None, None]
-        self.focus = 0
-
-    def hover(self, row, digit):
-        self.preview[row] = digit
-
-    def leave(self, row):
-        self.preview[row] = None
-
-    def click(self, row, digit):
-        self.values[row] = max(0, min(9, int(digit)))
-        self.preview[row] = None
-        self.focus = row
-
-    def move(self, delta):
-        self.values[self.focus] = max(0, min(9, self.values[self.focus] + delta))
-
-    def shift_focus(self, delta):
-        self.focus = max(0, min(2, self.focus + delta))
-
-    def matches(self):
-        return "".join(map(str, self.values)) == self.code
-
-    def now_text(self, row):
-        p = self.preview[row]
-        return f"now: {self.values[row]}" + (f"   (preview {p})" if p is not None else "")
+def notice_text(notice, code=""):
+    return notice.replace("{code}", code).strip() if "{code}" in notice else notice
 
 
-def _real_key(guard, event):
-    if getattr(event, "send_event", False):
-        return False
-    accept = getattr(guard, "accept_key", None)
-    return bool(accept(event)) if accept else True
+# --- OK schedule ---
+
+class OkSchedule:
+    """When the real button shows OK, relative to the start of the final step."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        self.starts = [rng.uniform(0.3, PERIOD[1])]
+
+    def starts_until(self, t):
+        while self.starts[-1] <= t:
+            self.starts.append(self.starts[-1] + self.rng.uniform(*PERIOD))
+        return self.starts
+
+    def _since(self, t):
+        prev = [s for s in self.starts_until(t) if s <= t]
+        return t - prev[-1] if prev else None
+
+    def visible(self, t):
+        d = self._since(t)
+        return d is not None and d < OK_SHOW
+
+    def valid(self, t):
+        d = self._since(t)
+        return d is not None and d <= OK_SHOW + OK_GRACE
+
+
+# --- bouncing buttons ---
+
+class Ball:
+    def __init__(self, x, y, angle, speed, next_change):
+        self.x, self.y, self.angle, self.speed, self.next_change = x, y, angle, speed, next_change
+        self.rate = 0.0
+
+    def dx(self):
+        return math.cos(self.angle) * self.speed
+
+    def dy(self):
+        return math.sin(self.angle) * self.speed
+
+    def set_velocity(self, vx, vy):
+        self.angle = math.atan2(vy, vx)
+
+
+def overlap(a, b):
+    return abs(a.x - b.x) < BTN_W and abs(a.y - b.y) < BTN_H
+
+
+class Field:
+    def __init__(self, rng, t0):
+        self.rng = rng
+        self.last = t0
+        slot = BOX_W / 3
+        self.balls = [Ball(i * slot + rng.uniform(0, slot - BTN_W), rng.uniform(0, BOX_H - BTN_H),
+                           rng.uniform(0, 2 * math.pi), rng.uniform(SPEED_MIN, SPEED_MAX),
+                           t0 + rng.uniform(*CHANGE)) for i in range(3)]
+
+    def step(self, now):
+        while now - self.last > 1e-9:
+            dt = min(SUBSTEP, now - self.last)
+            self.last += dt
+            self._advance(dt)
+
+    def _retarget(self, b, t):
+        mode = self.rng.choice(("accel", "decel", "fast"))
+        b.rate = {"accel": ACCEL, "decel": -ACCEL, "fast": 0.0}[mode]
+        if mode == "fast":
+            b.speed = SPEED_MAX
+        b.next_change = t + self.rng.uniform(*CHANGE)
+
+    def _advance(self, dt):
+        for b in self.balls:
+            if self.last >= b.next_change:
+                self._retarget(b, self.last)
+            b.speed = max(SPEED_MIN, min(SPEED_MAX, b.speed + b.rate * dt))
+            b.x += b.dx() * dt
+            b.y += b.dy() * dt
+            self._walls(b)
+        for i, a in enumerate(self.balls):
+            for b in self.balls[i + 1:]:
+                if overlap(a, b):
+                    self._collide(a, b)
+
+    def _walls(self, b):
+        u, m = self.rng.uniform, 0.2
+        if b.x < 0:
+            b.x, b.angle = 0.0, u(-math.pi / 2 + m, math.pi / 2 - m)
+        elif b.x > BOX_W - BTN_W:
+            b.x, b.angle = BOX_W - BTN_W, math.pi - u(-math.pi / 2 + m, math.pi / 2 - m)
+        if b.y < 0:
+            b.y, b.angle = 0.0, u(m, math.pi - m)
+        elif b.y > BOX_H - BTN_H:
+            b.y, b.angle = BOX_H - BTN_H, -u(m, math.pi - m)
+
+    def _collide(self, a, b):
+        ox, oy = BTN_W - abs(a.x - b.x), BTN_H - abs(a.y - b.y)
+        for p in (a, b):
+            p.vx, p.vy = p.dx(), p.dy()
+        if ox < oy:
+            lo, hi = (a, b) if a.x < b.x else (b, a)
+            lo.x -= ox / 2 + 0.01
+            hi.x += ox / 2 + 0.01
+            lo.set_velocity(-abs(lo.vx), lo.vy)
+            hi.set_velocity(abs(hi.vx), hi.vy)
+        else:
+            lo, hi = (a, b) if a.y < b.y else (b, a)
+            lo.y -= oy / 2 + 0.01
+            hi.y += oy / 2 + 0.01
+            lo.set_velocity(lo.vx, -abs(lo.vy))
+            hi.set_velocity(hi.vx, abs(hi.vy))
+        for p in (a, b):
+            p.x = max(0.0, min(BOX_W - BTN_W, p.x))
+            p.y = max(0.0, min(BOX_H - BTN_H, p.y))
+
+
+# --- flow ---
+
+class Flow:
+    """UI-independent state: bar rounds, final step, deadlines, verdict and the display list."""
+
+    def __init__(self, rng=None, clock=time.monotonic, secs=60, guard=None, zones=None, notice=None):
+        self.rng = rng or secrets.SystemRandom()
+        self.clock, self.guard, self.notice = clock, guard, notice
+        self.zones = list(zones) if zones else pick_zones(self.rng)
+        self.step = 0
+        self.knob = knob_x(0)
+        self.dragging = False
+        self.field = self.schedule = self.real = self.final_t0 = None
+        self.deadline = clock() + float(secs)
+
+    # input
+    def press(self, x, y):
+        if self.step < 3 and math.hypot(x - self.knob, y - TRACK_Y) <= KNOB_R + 6:
+            self.dragging = True
+
+    def drag(self, x):
+        if self.dragging:
+            self.knob = max(knob_x(0), min(knob_x(9), x))
+
+    def release(self, event=None):
+        if not self.dragging:
+            return None
+        self.dragging = False
+        pos = position_at(self.knob)
+        self.knob = knob_x(0)
+        if self.guard is not None and not self.guard.accept_click(event):
+            return "injected"
+        if pos != self.zones[self.step]:
+            return "wrong"
+        self.step += 1
+        if self.step == 3:
+            self._start_final()
+        return None
+
+    def _start_final(self):
+        self.final_t0 = self.clock()
+        self.field = Field(self.rng, self.final_t0)
+        self.schedule = OkSchedule(self.rng)
+        self.real = self.rng.randrange(3)
+
+    def click(self, x, y, event=None):
+        if self.step != 3:
+            return None
+        hit = next((i for i, b in enumerate(self.field.balls)
+                    if BOX_X + b.x <= x <= BOX_X + b.x + BTN_W and BOX_Y + b.y <= y <= BOX_Y + b.y + BTN_H), None)
+        if hit is None:
+            return None
+        if self.guard is not None and not self.guard.accept_click(event):
+            return "injected"
+        if hit == self.real and self.schedule.valid(self.clock() - self.final_t0):
+            return "ok"
+        return "wrong"
+
+    # time
+    def final_deadline(self):
+        return min(self.final_t0 + FINAL_SECS, self.deadline)
+
+    def tick(self, now):
+        if self.step == 3:
+            self.field.step(now)
+        end = self.final_deadline() if self.step == 3 else self.deadline
+        return "timeout" if now >= end else None
+
+    # drawing
+    def scene(self):
+        final = self.step == 3
+        sc = [("text", 24, 30, T("title_final" if final else "title_bar"), 20, True, TEXT, "w"),
+              ("text", 24, 54, T("step", n=self.step + 1), 13, False, MUTED, "w")]
+        if self.notice:
+            sc.append(("text", 24, 72, notice_text(self.notice), 11, False, ORANGE, "w"))
+        for i in range(3):
+            color = GREEN if i < self.step else BLUE if i == self.step else GRAY
+            sc.append(("oval", W - 24 - DOT_R - (2 - i) * 18, 30, DOT_R, color, "dot"))
+        if final:
+            return sc + self._final_scene()
+        sc.append(("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, PANEL, "panel"))
+        sc.append(("rrect", X0, TRACK_Y - TRACK_H / 2, X1 - X0, TRACK_H, TRACK_H / 2, TRACK, "track"))
+        sc += [("tick", knob_x(p), TRACK_Y + 14, TRACK_Y + 22, MUTED) for p in range(10)]
+        sc.append(("ring", knob_x(self.zones[self.step]), TRACK_Y, KNOB_R, GREEN, RING_W))
+        sc.append(("oval", self.knob, TRACK_Y, KNOB_R, BLUE, "knob"))
+        sc.append(("text", W / 2, BOX_Y + BOX_H - 22, T("footer"), 12, False, MUTED, "c"))
+        return sc
+
+    def _final_scene(self):
+        t = self.clock() - self.final_t0
+        sc = [("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, BOX_FILL, "box")]
+        for b in self.field.balls:
+            sc.append(("rrect", BOX_X + b.x, BOX_Y + b.y, BTN_W, BTN_H, BTN_R, BTN_FILL, "button"))
+        if self.schedule.visible(t):
+            b = self.field.balls[self.real]
+            sc.append(("text", BOX_X + b.x + BTN_W / 2, BOX_Y + b.y + BTN_H / 2, T("ok"), 22, True, "#ffffff", "c"))
+        y = BOX_Y + BOX_H + 14
+        left = max(0.0, self.final_deadline() - self.clock())
+        frac = left / FINAL_SECS
+        sc.append(("rrect", BOX_X, y, BOX_W, 8, 4, PANEL, "timetrack"))
+        if frac > 0:
+            w = max(8.0, BOX_W * frac)
+            sc.append(("rrect", BOX_X, y, w, 8, 4, ORANGE if frac < 0.25 else BLUE, "timebar"))
+        return sc
 
 
 # --- tkinter (Windows, Linux) ---
 
-def tk(head, detail, secs, code, guard=None, notice=None, tkmod=None):
+def can_draw(tkmod, platform=None):
+    """System Python 3.9 (Tk 8.5) on recent macOS opens a blank window: refuse it."""
+    return not (platform_key(platform) == "darwin" and float(getattr(tkmod, "TkVersion", 9)) < 8.6)
+
+
+def _tk_rrect(c, x, y, w, h, r, fill):
+    r = min(r, w / 2, h / 2)
+    if r <= 0:
+        return c.create_rectangle(x, y, x + w, y + h, fill=fill, outline="")
+    d = 2 * r
+    for cx, cy, start in ((x, y, 90), (x + w - d, y, 0), (x, y + h - d, 180), (x + w - d, y + h - d, 270)):
+        c.create_arc(cx, cy, cx + d, cy + d, start=start, extent=90, style="pieslice", fill=fill, outline="")
+    c.create_rectangle(x + r, y, x + w - r, y + h, fill=fill, outline="")
+    c.create_rectangle(x, y + r, x + w, y + h - r, fill=fill, outline="")
+
+
+def _tk_draw(c, scene):
+    c.delete("all")
+    for it in scene:
+        kind = it[0]
+        if kind == "rrect":
+            _tk_rrect(c, *it[1:7])
+        elif kind == "oval":
+            _, cx, cy, r, fill, _tag = it
+            c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=fill, outline="")
+        elif kind == "ring":
+            _, cx, cy, r, color, width = it
+            c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="", outline=color, width=width)
+        elif kind == "tick":
+            c.create_line(it[1], it[2], it[1], it[3], fill=it[4], width=2)
+        elif kind == "text":
+            _, x, y, s, size, bold, color, anchor = it
+            font = (FONT, -round(size * 4 / 3)) + (("bold",) if bold else ())
+            c.create_text(x, y, text=s, fill=color, font=font, anchor=anchor)
+
+
+def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, clock=None, rng=None):
     try:
         if tkmod is None:
             import tkinter as tkmod
+        if not can_draw(tkmod, platform):
+            return "cancel"
         root = tkmod.Tk()
     except Exception:
         return "cancel"
-    st = Core(code)
+    flow = Flow(rng=rng, clock=clock or time.monotonic, secs=secs, guard=guard, notice=notice)
     result = []
-    last_click = [None]
 
     def finish(r):
         if not result:
             result.append(r)
             root.destroy()
 
-    def confirm():
-        if guard is not None and not guard.accept_click(last_click[0]):
-            return finish("injected")
-        finish("ok" if st.matches() else "wrong")
-
     try:
-        root.title(TITLE)
+        root.title(T("window"))
         root.resizable(False, False)
+        root.configure(bg=BG)
         root.attributes("-topmost", True)
-        tkmod.Label(root, text=head, font="TkHeadingFont", justify="left", wraplength=520).pack(
-            anchor="w", padx=16, pady=(14, 4))
-        tkmod.Label(root, text=detail, justify="left", wraplength=520).pack(anchor="w", padx=16)
-        if notice:
-            tkmod.Label(root, text=notice_text(notice, code), justify="left", wraplength=520,
-                        fg="#b00020").pack(anchor="w", padx=16, pady=(8, 0))
-        else:
-            box = tkmod.Canvas(root, width=CODE_W, height=CODE_H, bg="white", highlightthickness=1)
-            box.pack(anchor="w", padx=16, pady=(8, 0))
-            box.create_rectangle(0, 0, CODE_W, CODE_H, fill="white", outline="")
-            for i, ch in enumerate(code):
-                for r in segment_rects(int(ch), 8 + i * (DIGIT_W + 12), 4):
-                    box.create_rectangle(*r, fill="black", outline="")
+        canvas = tkmod.Canvas(root, width=W, height=H, bg=BG, highlightthickness=0)
+        canvas.pack()
+        tkmod.Button(root, text=T("cancel"), command=lambda: finish("cancel")).pack(anchor="e", padx=24, pady=(0, 12))
 
-        labels, canvases = [], []
+        def verdict(r):
+            if r:
+                finish(r)
 
-        def draw(row):
-            c = canvases[row]
-            c.delete("all")
-            c.create_line(TICK_X0, 14, tick_x(9), 14)
-            for d in range(10):
-                c.create_rectangle(tick_x(d) - 1, 10, tick_x(d) + 1, 18, fill="black")
-                c.create_text(tick_x(d), 32, text=str(d))
-            if st.preview[row] is not None:
-                x = tick_x(st.preview[row])
-                c.create_rectangle(x - 5, 8, x + 5, 20, outline="gray")
-            x = tick_x(st.values[row])
-            c.create_rectangle(x - 6, 6, x + 6, 22, fill="#1a73e8", outline="")
-            labels[row].config(text=st.now_text(row))
+        def press(e):
+            verdict(flow.click(e.x, e.y, e) if flow.step == 3 else flow.press(e.x, e.y))
 
-        def bind_row(row):
-            c = canvases[row]
-
-            def motion(e):
-                st.hover(row, digit_at(e.x))
-                draw(row)
-
-            def leave(e):
-                st.leave(row)
-                draw(row)
-
-            def press(e):
-                st.click(row, digit_at(e.x))
-                draw(row)
-
-            c.bind("<Motion>", motion)
-            c.bind("<Leave>", leave)
-            c.bind("<Button-1>", press)
-
-        for row in range(3):
-            frame = tkmod.Frame(root)
-            frame.pack(anchor="w", padx=16, pady=(8, 0))
-            canvases.append(tkmod.Canvas(frame, width=SLIDER_W, height=SLIDER_H))
-            canvases[row].pack(side="left")
-            labels.append(tkmod.Label(frame, text=st.now_text(row), width=18, anchor="w"))
-            labels[row].pack(side="left", padx=8)
-            bind_row(row)
-            draw(row)
-
-        def key(delta=0, focus=0):
-            def handler(e):
-                if not _real_key(guard, e):
-                    return
-                if focus:
-                    st.shift_focus(focus)
-                if delta:
-                    st.move(delta)
-                    draw(st.focus)
-            return handler
-
-        root.bind("<Left>", key(delta=-1))
-        root.bind("<Right>", key(delta=1))
-        root.bind("<Up>", key(focus=-1))
-        root.bind("<Down>", key(focus=1))
+        canvas.bind("<ButtonPress-1>", press)
+        canvas.bind("<B1-Motion>", lambda e: flow.drag(e.x))
+        canvas.bind("<ButtonRelease-1>", lambda e: verdict(flow.release(e)))
         root.bind("<Escape>", lambda e: finish("cancel"))
         root.protocol("WM_DELETE_WINDOW", lambda: finish("cancel"))
 
-        deadline = time.monotonic() + secs
-        root.after(int(secs * 1000), lambda: finish("timeout"))
-        clock = tkmod.Label(root, text=f"{countdown_text(secs)}\n{progress_bar(secs, secs)}", justify="left")
-        clock.pack(anchor="w", padx=16, pady=(8, 0))
-
-        def tick():
+        def frame():
             if result:
                 return
-            left = deadline - time.monotonic()
-            clock.config(text=f"{countdown_text(left)}\n{progress_bar(left, secs)}")
-            root.after(1000, tick)
+            r = flow.tick(flow.clock())
+            if r:
+                return finish(r)
+            _tk_draw(canvas, flow.scene())
+            root.after(16, frame)
 
-        root.after(1000, tick)
-        row = tkmod.Frame(root)
-        row.pack(padx=16, pady=14, anchor="e")
-        ok = tkmod.Button(row, text="Confirm", command=confirm)
-        ok.pack(side="left", padx=4)
-        ok.bind("<Button-1>", lambda e: last_click.__setitem__(0, e))
-        tkmod.Button(row, text="Cancel", command=lambda: finish("cancel")).pack(side="left", padx=4)
+        _tk_draw(canvas, flow.scene())
+        root.after(16, frame)
         root.bell()
         root.lift()
         root.focus_force()
@@ -234,10 +394,9 @@ def tk(head, detail, secs, code, guard=None, notice=None, tkmod=None):
 
 # --- macOS (AppKit) ---
 
-_APPKIT_NAMES = ("NSAlert", "NSApplication", "NSEvent", "NSTextField", "NSView", "NSSlider", "NSImage",
-                 "NSImageView", "NSProgressIndicator", "NSTimer", "NSRunLoop", "NSTrackingArea", "NSFont",
-                 "NSColor", "NSString", "NSObject", "NSMakeRect", "NSMakeSize", "NSModalPanelRunLoopMode",
-                 "NSKeyDownMask")
+_APPKIT_NAMES = ("NSApplication", "NSEvent", "NSWindow", "NSView", "NSColor", "NSBezierPath", "NSFont",
+                 "NSString", "NSTimer", "NSRunLoop", "NSObject", "NSMakeRect", "NSMakePoint",
+                 "NSModalPanelRunLoopMode", "NSKeyDownMask")
 
 
 def _load_appkit():
@@ -247,147 +406,136 @@ def _load_appkit():
                                     for n in _APPKIT_NAMES})
 
 
-def appkit(head, detail, secs, code, guard=None, notice=None, ak=None):
-    ak = ak or _load_appkit()
-    st = Core(code)
-    deadline = time.monotonic() + float(secs)
-    W, ROW_H = 360, 56
-    show_code = not notice
-    top = 34 + 3 * ROW_H + (60 if show_code else 0) + (60 if notice else 0)
+def _ns_color(ak, hexcolor):
+    r, g, b = (int(hexcolor[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return ak.NSColor.colorWithSRGBRed_green_blue_alpha_(r, g, b, 1.0)
 
+
+def _ak_draw(ak, scene):
+    for it in scene:
+        kind = it[0]
+        if kind == "rrect":
+            _, x, y, w, h, r, fill, _tag = it
+            r = min(r, w / 2, h / 2)
+            _ns_color(ak, fill).set()
+            ak.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(ak.NSMakeRect(x, y, w, h), r, r).fill()
+        elif kind in ("oval", "ring"):
+            cx, cy, r, color = it[1:5]
+            path = ak.NSBezierPath.bezierPathWithOvalInRect_(ak.NSMakeRect(cx - r, cy - r, 2 * r, 2 * r))
+            _ns_color(ak, color).set()
+            if kind == "ring":
+                path.setLineWidth_(it[5])
+                path.stroke()
+            else:
+                path.fill()
+        elif kind == "tick":
+            path = ak.NSBezierPath.bezierPath()
+            path.moveToPoint_(ak.NSMakePoint(it[1], it[2]))
+            path.lineToPoint_(ak.NSMakePoint(it[1], it[3]))
+            path.setLineWidth_(2)
+            _ns_color(ak, it[4]).set()
+            path.stroke()
+        elif kind == "text":
+            _, x, y, s, size, bold, color, anchor = it
+            font = ak.NSFont.fontWithName_size_(FONT, size) or ak.NSFont.systemFontOfSize_(size)
+            if bold:
+                font = ak.NSFont.boldSystemFontOfSize_(size)
+            attrs = {"NSFont": font, "NSColor": _ns_color(ak, color)}
+            string = ak.NSString.stringWithString_(s)
+            sz = string.sizeWithAttributes_(attrs)
+            left = x - sz.width / 2 if anchor == "c" else x
+            string.drawAtPoint_withAttributes_(ak.NSMakePoint(left, y - sz.height / 2), attrs)
+
+
+def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng=None):
+    ak = ak or _load_appkit()
+    flow = Flow(rng=rng, clock=clock or time.monotonic, secs=secs, guard=guard, notice=notice)
+    verdict = []
     app = ak.NSApplication.sharedApplication()
     app.setActivationPolicy_(1)  # accessory
-    alert = ak.NSAlert.alloc().init()
-    alert.setMessageText_(head)
-    alert.setInformativeText_(detail)
-    alert.setAlertStyle_(1)
-    alert.addButtonWithTitle_("Confirm").setKeyEquivalent_("")  # always enabled, no default Enter
-    alert.addButtonWithTitle_("Cancel").setKeyEquivalent_("\x1b")
 
-    view = ak.NSView.alloc().initWithFrame_(ak.NSMakeRect(0, 0, W, top))
-    y = top
-    if notice:
-        y -= 60
-        label = ak.NSTextField.labelWithString_(notice_text(notice, code))
-        label.setFrame_(ak.NSMakeRect(0, y, W, 56))
-        view.addSubview_(label)
-    if show_code:
-        y -= 60
-        img = ak.NSImage.alloc().initWithSize_(ak.NSMakeSize(CODE_W, CODE_H))
-        img.lockFocus()
-        attrs = {"NSFont": ak.NSFont.monospacedSystemFontOfSize_weight_(40, 0.5), "NSColor": ak.NSColor.blackColor()}
-        ak.NSString.stringWithString_(code).drawAtPoint_withAttributes_((8, 4), attrs)
-        img.unlockFocus()
-        box = ak.NSImageView.alloc().initWithFrame_(ak.NSMakeRect(0, y, CODE_W, CODE_H))
-        box.setImage_(img)
-        view.addSubview_(box)
+    def finish(r):
+        if not verdict:
+            verdict.append(r)
+            app.stopModalWithCode_(1)
 
-    sliders, nows = [], []
+    class BHChallengeView(ak.NSView):
+        def isFlipped(self):
+            return True
+
+        def drawRect_(self, rect):
+            _ns_color(ak, BG).set()
+            ak.NSBezierPath.fillRect_(rect)
+            _ak_draw(ak, flow.scene())
+
+        def _pt(self, event):
+            p = self.convertPoint_fromView_(event.locationInWindow(), None)
+            return p.x, p.y
+
+        def mouseDown_(self, event):
+            x, y = self._pt(event)
+            r = flow.click(x, y, event) if flow.step == 3 else flow.press(x, y)
+            if r:
+                finish(r)
+
+        def mouseDragged_(self, event):
+            flow.drag(self._pt(event)[0])
+            self.setNeedsDisplay_(True)
+
+        def mouseUp_(self, event):
+            r = flow.release(event)
+            if r:
+                finish(r)
+            self.setNeedsDisplay_(True)
 
     class BHChallengeTarget(ak.NSObject):
-        def slide_(self, sender):
-            row = sliders.index(sender)
-            st.click(row, round(sender.doubleValue()))
-            nows[row].setStringValue_(st.now_text(row))
-
-        def mouseMoved_(self, event):
-            for row, s in enumerate(sliders):
-                x = s.convertPoint_fromView_(event.locationInWindow(), None).x
-                frame = s.frame()
-                if 0 <= x <= frame.size.width:
-                    st.hover(row, max(0, min(9, round((x - 8) / (frame.size.width - 16) * 9))))
-                    nows[row].setStringValue_(st.now_text(row))
-
-        def mouseExited_(self, event):
-            for row in range(3):
-                st.leave(row)
-                nows[row].setStringValue_(st.now_text(row))
-
         def fire_(self, _):
-            left = deadline - time.monotonic()
-            if left <= 0:
-                app.abortModal()
-                return
-            clock.setStringValue_(countdown_text(left))
-            bar.setDoubleValue_(left)
+            r = flow.tick(flow.clock())
+            if r:
+                finish(r)
+            view.setNeedsDisplay_(True)
 
+        def windowWillClose_(self, _):
+            app.stopModalWithCode_(0)
+
+    view = BHChallengeView.alloc().initWithFrame_(ak.NSMakeRect(0, 0, W, H))
     target = BHChallengeTarget.alloc().init()
-    for row in range(3):
-        y -= ROW_H
-        s = ak.NSSlider.alloc().initWithFrame_(ak.NSMakeRect(0, y + 18, 240, 28))
-        s.setMinValue_(0.0)
-        s.setMaxValue_(9.0)
-        s.setIntegerValue_(0)
-        s.setNumberOfTickMarks_(10)
-        s.setAllowsTickMarkValuesOnly_(True)
-        s.setTarget_(target)
-        s.setAction_("slide:")
-        view.addSubview_(s)
-        area = ak.NSTrackingArea.alloc().initWithRect_options_owner_userInfo_(
-            s.bounds(), 0x1 | 0x2 | 0x80 | 0x200, target, None)  # enter/exit, moved, always, visible rect
-        s.addTrackingArea_(area)
-        for d in range(10):
-            digit = ak.NSTextField.labelWithString_(str(d))
-            digit.setFrame_(ak.NSMakeRect(8 + d * (240 - 16) / 9 - 4, y, 10, 14))
-            view.addSubview_(digit)
-        now = ak.NSTextField.labelWithString_(st.now_text(row))
-        now.setFrame_(ak.NSMakeRect(250, y + 20, 110, 20))
-        view.addSubview_(now)
-        sliders.append(s)
-        nows.append(now)
-
-    y -= 34
-    clock = ak.NSTextField.labelWithString_(countdown_text(secs))
-    clock.setFrame_(ak.NSMakeRect(0, y + 18, W, 16))
-    bar = ak.NSProgressIndicator.alloc().initWithFrame_(ak.NSMakeRect(0, y + 4, W, 10))
-    bar.setStyle_(0)
-    bar.setIndeterminate_(False)
-    bar.setMinValue_(0.0)
-    bar.setMaxValue_(float(secs))
-    bar.setDoubleValue_(float(secs))
-    view.addSubview_(clock)
-    view.addSubview_(bar)
-    alert.setAccessoryView_(view)
+    window = ak.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+        ak.NSMakeRect(0, 0, W, H), 1 | 2, 2, False)  # titled, closable, buffered
+    window.setTitle_(T("window"))
+    window.setContentView_(view)
+    window.setDelegate_(target)
+    window.setLevel_(3)
+    window.center()
 
     def on_key(event):
-        delta = {123: -1, 124: 1}.get(event.keyCode())
-        shift = {126: -1, 125: 1}.get(event.keyCode())
-        if delta is None and shift is None:
-            return event
-        if _real_key(guard, event):
-            if shift:
-                st.shift_focus(shift)
-            else:
-                st.move(delta)
-                sliders[st.focus].setIntegerValue_(st.values[st.focus])
-                nows[st.focus].setStringValue_(st.now_text(st.focus))
-        return None
+        if event.keyCode() == 53:  # Escape
+            app.stopModalWithCode_(0)
+            return None
+        return event
 
     monitor = ak.NSEvent.addLocalMonitorForEventsMatchingMask_handler_(ak.NSKeyDownMask, on_key)
-    window = alert.window()
-    window.setLevel_(3)
-    window.setAcceptsMouseMovedEvents_(True)
-    timer = ak.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(0.25, target, "fire:", None, True)
+    timer = ak.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(1 / 60, target, "fire:", None, True)
     ak.NSRunLoop.currentRunLoop().addTimer_forMode_(timer, ak.NSModalPanelRunLoopMode)
     app.activateIgnoringOtherApps_(True)
-    r = alert.runModal()
+    window.makeKeyAndOrderFront_(None)
+    r = app.runModalForWindow_(window)
     timer.invalidate()
     ak.NSEvent.removeMonitor_(monitor)
-    if r == 1000:
-        if guard is not None and not guard.accept_click(app.currentEvent()):
-            return "injected"
-        return "ok" if st.matches() else "wrong"
+    window.orderOut_(None)
+    if verdict:
+        return verdict[0]
     return "timeout" if r == -1001 else "cancel"
 
 
 # --- Selection ---
 
-def ask(headline, detail, secs, guard=None, notice=None, platform=None, tkmod=None):
+def ask(headline, detail, secs, guard=None, notice=None, platform=None, tkmod=None, clock=None, rng=None):
     """Run the challenge on this OS; no GUI (or no tkinter / PyObjC) is "cancel"."""
     try:
-        code = new_code()
         if platform_key(platform) == "darwin":
-            return appkit(headline, detail, secs, code, guard=guard, notice=notice)
-        return tk(headline, detail, secs, code, guard=guard, notice=notice, tkmod=tkmod)
+            return appkit(headline, detail, secs, guard=guard, notice=notice, clock=clock, rng=rng)
+        return tk(headline, detail, secs, guard=guard, notice=notice, tkmod=tkmod, platform=platform,
+                  clock=clock, rng=rng)
     except Exception:
         return "cancel"
