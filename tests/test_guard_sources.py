@@ -186,3 +186,74 @@ def test_probe_plugs_into_guard():
     g = Guard(platform="linux", backend="tkinter", env={"DISPLAY": ":0"}, source=src)
     v = g.available()
     assert not v and "Xlib" in v.reason
+
+
+def _mac_src(t):
+    return gs.MacSource(appkit=object(), quartz=FakeQuartz(), clock=lambda: t[0])
+
+
+def _feed(src, kind, pid):
+    src._handler(FakeNSEvent(kind, pid))
+
+
+def test_slow_hardware_drag_release_is_accepted():
+    t = [0.0]
+    src = _mac_src(t)
+    _feed(src, "click", 0)
+    for t[0] in (1.0, 3.0, 6.0):
+        _feed(src, "drag", 0)
+    t[0] = 7.0
+    _feed(src, "up", 0)
+    ev = src.click_event()
+    assert Guard(platform="darwin", backend="appkit", source=src).accept_click(ev)
+
+
+def test_injected_release_without_hardware_press_is_rejected():
+    t = [0.0]
+    src = _mac_src(t)
+    _feed(src, "up", 999)
+    g = Guard(platform="darwin", backend="appkit", source=src)
+    assert g.accept_click(src.click_event()).reason in ("no-mouse-event", "injected")
+    assert not g.accept_click(src.click_event())
+    _feed(src, "up", 0)  # hardware-looking release with no press seen
+    v = g.accept_click(src.click_event())
+    assert not v and v.reason == "no-mouse-event"
+
+
+def test_injected_release_after_hardware_press_is_rejected():
+    t = [0.0]
+    src = _mac_src(t)
+    _feed(src, "click", 0)
+    t[0] = 5.0
+    _feed(src, "up", 999)
+    assert not Guard(platform="darwin", backend="appkit", source=src).accept_click(src.click_event())
+
+
+def test_injected_drag_taints_the_press():
+    t = [0.0]
+    src = _mac_src(t)
+    _feed(src, "click", 0)
+    _feed(src, "drag", 999)
+    t[0] = 5.0
+    _feed(src, "up", 0)
+    assert not Guard(platform="darwin", backend="appkit", source=src).accept_click(src.click_event())
+
+
+def test_plain_click_keeps_window():
+    t = [0.0]
+    src = _mac_src(t)
+    _feed(src, "click", 0)
+    t[0] = 0.1
+    _feed(src, "up", 0)
+    g = Guard(platform="darwin", backend="appkit", source=src)
+    assert g.accept_click(src.click_event())
+    t[0] = 9.0  # old click and release are stale
+    assert src.click_event().mouse_event is False
+
+
+def test_win_and_x11_record_release():
+    assert gs.win_kind(0x0202) == "up" and gs.win_kind(0x0201) == "click"
+    src = gs.WinSource(platform="win32", loader=lambda n: object())
+    src.on_hook("click", 0)
+    src.on_hook("up", 0)
+    assert src.click_event().mouse_event is True

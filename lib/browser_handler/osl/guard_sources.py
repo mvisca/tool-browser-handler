@@ -5,6 +5,7 @@ probe() return (False, reason), never raise. A source records Event objects; the
 behind a button action (click_event) or key press (take) and hands it to Guard.accept_click / accept_key.
 """
 import collections
+import dataclasses
 import importlib
 import os
 import struct
@@ -12,12 +13,14 @@ import sys
 import threading
 import time
 
-from browser_handler.osl.inputguard import Event
+from browser_handler.osl.inputguard import Event, _injected
 
 MOUSE_WINDOW = 2.0  # seconds a hardware mouse event counts for a following button action
-NS_TYPES = {"click": 1, "key": 10}  # NSEventTypeLeftMouseDown, NSEventTypeKeyDown
+# NSEventTypeLeftMouseDown, LeftMouseUp, LeftMouseDragged, KeyDown. "click" is the press, "up" the release.
+NS_TYPES = {"click": 1, "up": 2, "drag": 6, "key": 10}
 K_SOURCE_PID = 41  # kCGEventSourceUnixProcessID
 WM_CLICKS = (0x0201, 0x0204, 0x0207)  # WM_{L,R,M}BUTTONDOWN
+WM_UPS = (0x0202, 0x0205, 0x0208)  # WM_{L,R,M}BUTTONUP
 WM_KEYS = (0x0100, 0x0104)  # WM_KEYDOWN, WM_SYSKEYDOWN
 
 
@@ -40,7 +43,7 @@ def mac_event(nsevent, quartz):
 
 
 def win_kind(msg):
-    return "click" if msg in WM_CLICKS else "key" if msg in WM_KEYS else None
+    return "click" if msg in WM_CLICKS else "up" if msg in WM_UPS else "key" if msg in WM_KEYS else None
 
 
 def win_event(kind, flags):
@@ -59,6 +62,8 @@ class Source:
         self.clock = clock
         self._ev = collections.deque(maxlen=64)
         self._lock = threading.Lock()
+        self._down = None  # [press event, tainted] while a button is held
+        self._released = None  # (time, press event or None, up event) of the latest release
 
     def probe(self):
         return True, ""
@@ -71,7 +76,18 @@ class Source:
 
     def record(self, ev):
         with self._lock:
-            self._ev.append((self.clock(), ev))
+            now = self.clock()
+            if ev.kind == "click":
+                self._down = [ev, False]
+            elif ev.kind == "drag":
+                if self._down is not None and _injected(ev):
+                    self._down[1] = True
+                return  # drags only vouch for the held press; they never authorise an action
+            elif ev.kind == "up":
+                press = self._down
+                self._down = None
+                self._released = (now, press, ev)
+            self._ev.append((now, ev))
 
     def take(self, kind):
         # Oldest unread event of that kind; None when there is none.
@@ -84,8 +100,15 @@ class Source:
 
     def click_event(self):
         # The latest recent hardware-or-not click, or a click flagged as having no mouse event behind it.
+        # A release counts when its press was hardware and the button stayed down, however long the hold
+        # (a slow drag); the release itself is judged by the Guard. Plain clicks keep the MOUSE_WINDOW.
         now = self.clock()
         with self._lock:
+            if self._released and now - self._released[0] <= MOUSE_WINDOW:
+                _, press, up = self._released
+                if press is None or press[1] or _injected(press[0]):
+                    return Event("click", self.platform, mouse_event=False)
+                return dataclasses.replace(up, kind="click")
             for t, ev in reversed(self._ev):
                 if ev.kind == "click" and now - t <= MOUSE_WINDOW:
                     return ev
@@ -179,7 +202,7 @@ class WinSource(Source):
                 return user32.CallNextHookEx(None, code, wparam, lparam)
             return proc_t(proc)
 
-        offsets = {"click": 12, "key": 8}
+        offsets = {"click": 12, "up": 12, "key": 8}
         procs = [make(offsets), make(offsets)]
         hooks = [user32.SetWindowsHookExW(14, procs[0], None, 0), user32.SetWindowsHookExW(13, procs[1], None, 0)]
         self._tid = kernel32.GetCurrentThreadId()
@@ -231,9 +254,9 @@ class X11Source(Source):
         xinput.query_version(d)  # XI2 must be negotiated before selecting events
         for dev in d.xinput_query_device(xinput.AllDevices).devices:
             self.devices[dev.deviceid] = dev.name
-        mask = (1 << xinput.RawButtonPress) | (1 << xinput.RawKeyPress)
+        mask = (1 << xinput.RawButtonPress) | (1 << xinput.RawButtonRelease) | (1 << xinput.RawKeyPress)
         d.screen().root.xinput_select_events([(xinput.AllMasterDevices, mask)])
-        kinds = {xinput.RawButtonPress: "click", xinput.RawKeyPress: "key"}
+        kinds = {xinput.RawButtonPress: "click", xinput.RawButtonRelease: "up", xinput.RawKeyPress: "key"}
         while not self._stop:
             ev = d.next_event()
             kind = kinds.get(getattr(ev, "evtype", None))

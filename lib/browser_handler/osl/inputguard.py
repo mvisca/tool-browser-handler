@@ -7,7 +7,7 @@ Source fields per platform:
   darwin: source_pid  = CGEvent kCGEventSourceUnixProcessID (0 = hardware)
   win32:  flags       = MSLLHOOKSTRUCT.flags (clicks) / KBDLLHOOKSTRUCT.flags (keys)
   linux:  device      = XInput2 source device name (XTEST virtual device = injected)
-mouse_event = a hardware mouse event (down/up) was seen right before a button action.
+mouse_event = a hardware press+release (any hold length) or a recent press was seen before a button action.
 """
 import sys
 from dataclasses import dataclass
