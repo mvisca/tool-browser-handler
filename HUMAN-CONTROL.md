@@ -39,16 +39,28 @@ Claude Code ──stdio──▶ browser-handler mcp-serve ──exec──▶ c
   - **Y** — approves this once.
   - **A** — approves for 5 days (1 day for cookies, storage, devices, GPS; until
     removed for read-only ones); not offered for permissions, downloads, files.
+    It approves the method **on the site where it was asked** (scheme + host +
+    port); the dialog says "on example.com only" and the button names the site.
+    Browser-level commands with no site stay global ("on any site").
   - No answer within 120 s: denies. Unexplained commands go to `uncovered.md`.
-  One dialog at a time; repeated requests for the same method share the
-  answer. The approver is swappable (`BROWSER_HANDLER_APPROVER`).
+  One dialog at a time; repeated requests for the same method and site share
+  the answer. The approver is swappable (`BROWSER_HANDLER_APPROVER`).
 - **Whitelist:** `~/.local/state/browser-handler/whitelist`, one CDP method
-  per line (`Domain.method`, with trailing wildcard `Domain.prefix*`). It is
+  per line (`Domain.method` for any site, or `Domain.method@origin`, e.g.
+  `Runtime.evaluate@https://example.com`, for one site; trailing wildcard
+  `Domain.prefix*`). It is
   seeded from `share/whitelist.seed` with maintenance and read commands;
   actions (navigating, input, evaluating JS, screenshots) require approval.
-  A single global whitelist, per method (not per parameters or per profile).
+  A single global whitelist, per method and site (not per parameters or per
+  profile). Entries without a site (legacy file, seed, browser-level commands)
+  mean "any site"; a scoped entry matches only that exact origin.
+- **Site:** the proxy takes it from the command's own `origin`/`url`
+  parameter, otherwise from the current URL of the page the command's session
+  is attached to. Navigating the same tab to another site therefore asks
+  again. If the site cannot be resolved it counts as unknown and only
+  entries without a site match (never more permissive).
 - **Log:** `~/.local/state/browser-handler/actions.jsonl`, one line per
-  command (including whitelisted ones) with the decision: `whitelist`, `Y`,
+  command (including whitelisted ones) with the site (when known) and the decision: `whitelist`, `Y`,
   `A`, `N`, `timeout`, `paused`; plus `requested` when a command that waits
   for the human arrives and `cancelled` if the client disconnects while
   waiting.
@@ -70,7 +82,7 @@ Claude Code ──stdio──▶ browser-handler mcp-serve ──exec──▶ c
 browser-handler start chrome --profile admin   # instance chrome.admin, e.g. on 9225
 browser-handler stop chrome.admin | --all
 browser-handler pause | resume
-browser-handler whitelist [list | add <method> | rm <method>]
+browser-handler whitelist [list | add <method> | rm <method>] [--site ORIGIN]
 browser-handler actions [n]
 browser-handler ports [list | add <instance> <port> | rm <instance>]
 browser-handler mcp on --instance chrome.admin
