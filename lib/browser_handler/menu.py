@@ -208,6 +208,19 @@ def summary(output, rc):
     return head + (": " + "; ".join(lines[:4]) + ("…" if len(lines) > 4 else "") if lines else f" (exit {rc})")
 
 
+def cli_outcome(args, rc, stdout="", stderr=""):
+    """Notification text for a finished CLI action, or None when the action is silent."""
+    if args == REPAIR_ARGS:
+        return summary(stdout, rc)
+    if not args or args[0] not in ("resume", "whitelist"):
+        return None
+    if rc == 0:
+        return "Resumed" if args[0] == "resume" else "Whitelist updated"
+    lines = [ln.strip() for ln in f"{stderr or ''}\n{stdout or ''}".splitlines() if ln.strip()]
+    what = "Resume" if args[0] == "resume" else "Whitelist change"
+    return f"{what} not done: {lines[0] if lines else f'exit {rc}'}"
+
+
 def menu_model(s, busy=False):
     """List of menu items: item() dicts or SEP. Only the essentials on top: sessions with a browser and pause."""
     if s is None:

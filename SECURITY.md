@@ -63,3 +63,7 @@ Notes: in X11 the PoC is global (it sees any input on the display); on macOS onl
 - `unsandboxed` reads the settings file; it cannot try the escape itself.
 - A probe that times out is reported as `PASS` (blocked) for connections, which cannot be told apart from a firewall drop.
 - This does not protect against a model with access outside the sandbox (MCP, hooks) or against another user session. Separating users remains a future option.
+
+## Confirmation challenge: final step
+
+The last step of the challenge shows three buttons; the real one prints OK for 0.2 s every 2.2-3 s only to identify it. Clicking the real button is accepted at any moment until the 8 s deadline (the 1 s click window is gone). Blind-guess odds stay 1 in 3000 (1/10 x 1/10 x 1/10 x 1/3): OK only identifies the button. A failed challenge now shows a "Not confirmed" screen with the reason before closing.

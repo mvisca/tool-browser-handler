@@ -5,7 +5,11 @@ Three bar drags, then a moving-button final step (blind-guess odds 1/10 x 1/10 x
 1. A knob sits at zero on a bar with 10 positions; one position is lit as a green ring (random, different
    each round). The knob springs back on release; releasing outside the ring is "wrong".
 2. Three identical buttons bounce and collide in a box. Only the real one ever prints text ("OK", 0.2 s every
-   2.2-3.0 s, own phase); a click counts up to 0.8 s after it showed OK. Any other click is "wrong". 8 s total.
+   2.2-3.0 s, own phase) so the user can tell it apart; clicking it counts at any moment (no time window).
+   Any other button is "wrong". 8 s total.
+
+Before closing on ok, wrong, injected or timeout the window shows a result screen ("Confirmed" 0.7 s,
+"Not confirmed" + reason 1.5 s); `Flow.conclude` starts it and `Flow.tick` returns the verdict afterwards.
 
 The ring and the OK text are drawn on a canvas, never as widget text. `guard.accept_click(event)` (see
 inputguard) vetoes a release or final click without a real mouse event: "injected".
@@ -30,6 +34,11 @@ TEXTS = {
     "step": "Step {n} of 4",
     "footer": "The knob returns to zero when you let go",
     "ok": "OK",
+    "confirmed": "Confirmed",
+    "denied": "Not confirmed",
+    "reason_wrong": "That was not the right answer.",
+    "reason_injected": "The input did not come from a real mouse click.",
+    "reason_timeout": "Time ran out.",
     "cancel": "Cancel",
 }
 
@@ -50,7 +59,8 @@ STEP = (X1 - X0) / 9
 TRACK_Y, TRACK_H = BOX_Y + 85, 10
 KNOB_R, RING_W, DOT_R = 22, 3, 5
 
-FINAL_SECS, OK_SHOW, OK_GRACE = 8.0, 0.2, 0.8
+FINAL_SECS, OK_SHOW = 8.0, 0.2
+RESULT_SECS = {"ok": 0.7, "wrong": 1.5, "injected": 1.5, "timeout": 1.5}
 PERIOD = (2.2, 3.0)
 SPEED_MIN, SPEED_MAX, ACCEL = 90.0, 300.0, 250.0
 CHANGE = (0.4, 1.0)
@@ -95,10 +105,6 @@ class OkSchedule:
     def visible(self, t):
         d = self._since(t)
         return d is not None and d < OK_SHOW
-
-    def valid(self, t):
-        d = self._since(t)
-        return d is not None and d <= OK_SHOW + OK_GRACE
 
 
 # --- bouncing buttons ---
@@ -202,19 +208,20 @@ class Flow:
         self.knob = knob_x(0)
         self.dragging = False
         self.field = self.schedule = self.real = self.final_t0 = None
+        self.result = self.result_until = None
         self.deadline = clock() + float(secs)
 
     # input
     def press(self, x, y):
-        if self.step < 3 and math.hypot(x - self.knob, y - TRACK_Y) <= KNOB_R + 6:
+        if self.result is None and self.step < 3 and math.hypot(x - self.knob, y - TRACK_Y) <= KNOB_R + 6:
             self.dragging = True
 
     def drag(self, x):
-        if self.dragging:
+        if self.dragging and self.result is None:
             self.knob = max(knob_x(0), min(knob_x(9), x))
 
     def release(self, event=None):
-        if not self.dragging:
+        if not self.dragging or self.result is not None:
             return None
         self.dragging = False
         pos = position_at(self.knob)
@@ -235,7 +242,7 @@ class Flow:
         self.real = self.rng.randrange(3)
 
     def click(self, x, y, event=None):
-        if self.step != 3:
+        if self.step != 3 or self.result is not None:
             return None
         hit = next((i for i, b in enumerate(self.field.balls)
                     if BOX_X + b.x <= x <= BOX_X + b.x + BTN_W and BOX_Y + b.y <= y <= BOX_Y + b.y + BTN_H), None)
@@ -243,15 +250,25 @@ class Flow:
             return None
         if self.guard is not None and not self.guard.accept_click(event):
             return "injected"
-        if hit == self.real and self.schedule.valid(self.clock() - self.final_t0):
+        if hit == self.real:
             return "ok"
         return "wrong"
+
+    def conclude(self, verdict):
+        """Start the result screen for a verdict (cancel closes at once); returns it once the screen is done."""
+        if self.result is None:
+            self.result = verdict
+            self.result_until = self.clock() + RESULT_SECS.get(verdict, 0.0)
+            self.dragging = False
+        return self.result if self.clock() >= self.result_until else None
 
     # time
     def final_deadline(self):
         return min(self.final_t0 + FINAL_SECS, self.deadline)
 
     def tick(self, now):
+        if self.result is not None:
+            return self.result if now >= self.result_until else None
         if self.step == 3:
             self.field.step(now)
         end = self.final_deadline() if self.step == 3 else self.deadline
@@ -259,6 +276,8 @@ class Flow:
 
     # drawing
     def scene(self):
+        if self.result is not None:
+            return self._result_scene()
         final = self.step == 3
         sc = [("text", 24, 30, T("title_final" if final else "title_bar"), 20, True, TEXT, "w"),
               ("text", 24, 54, T("step", n=self.step + 1), 13, False, MUTED, "w")]
@@ -275,6 +294,15 @@ class Flow:
         sc.append(("ring", knob_x(self.zones[self.step]), TRACK_Y, KNOB_R, GREEN, RING_W))
         sc.append(("oval", self.knob, TRACK_Y, KNOB_R, BLUE, "knob"))
         sc.append(("text", W / 2, BOX_Y + BOX_H - 22, T("footer"), 12, False, MUTED, "c"))
+        return sc
+
+    def _result_scene(self):
+        ok = self.result == "ok"
+        sc = [("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, PANEL, "panel"),
+              ("oval", W / 2, BOX_Y + 52, 26, GREEN if ok else ORANGE, "badge"),
+              ("text", W / 2, BOX_Y + 100, T("confirmed" if ok else "denied"), 22, True, TEXT, "c")]
+        if not ok:
+            sc.append(("text", W / 2, BOX_Y + 132, T("reason_" + self.result), 13, False, MUTED, "c"))
         return sc
 
     def _final_scene(self):
@@ -361,7 +389,9 @@ def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, c
 
         def verdict(r):
             if r:
-                finish(r)
+                r = flow.conclude(r)
+                if r:
+                    finish(r)
 
         def press(e):
             verdict(flow.click(e.x, e.y, e) if flow.step == 3 else flow.press(e.x, e.y))
@@ -377,7 +407,9 @@ def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, c
                 return
             r = flow.tick(flow.clock())
             if r:
-                return finish(r)
+                r = flow.conclude(r)
+                if r:
+                    return finish(r)
             _tk_draw(canvas, flow.scene())
             root.after(16, frame)
 
@@ -459,6 +491,12 @@ def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng
             verdict.append(r)
             app.stopModalWithCode_(1)
 
+    def conclude(r):
+        if r:
+            r = flow.conclude(r)
+            if r:
+                finish(r)
+
     class BHChallengeView(ak.NSView):
         def isFlipped(self):
             return True
@@ -474,25 +512,19 @@ def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng
 
         def mouseDown_(self, event):
             x, y = self.bhPoint_(event)
-            r = flow.click(x, y, event) if flow.step == 3 else flow.press(x, y)
-            if r:
-                finish(r)
+            conclude(flow.click(x, y, event) if flow.step == 3 else flow.press(x, y))
 
         def mouseDragged_(self, event):
             flow.drag(self.bhPoint_(event)[0])
             self.setNeedsDisplay_(True)
 
         def mouseUp_(self, event):
-            r = flow.release(event)
-            if r:
-                finish(r)
+            conclude(flow.release(event))
             self.setNeedsDisplay_(True)
 
     class BHChallengeTarget(ak.NSObject):
         def fire_(self, _):
-            r = flow.tick(flow.clock())
-            if r:
-                finish(r)
+            conclude(flow.tick(flow.clock()))
             view.setNeedsDisplay_(True)
 
         def windowWillClose_(self, _):

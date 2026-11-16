@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from . import menu
-from .menu import POLL, REPAIR_ARGS, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status, title_for
+from .menu import POLL, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status, title_for
 
 try:
     import objc
@@ -118,8 +118,9 @@ if objc is not None:
 
             def work():
                 r = subprocess.run([*cli_cmd(), *args], capture_output=True, text=True, timeout=60)
-                if args == REPAIR_ARGS:
-                    notify(menu.summary(r.stdout, r.returncode))
+                text = menu.cli_outcome(args, r.returncode, r.stdout, r.stderr)
+                if text:
+                    notify(text)
                 self.busy = False
                 self.performSelectorOnMainThread_withObject_waitUntilDone_("tick:", None, False)
                 self.performSelectorOnMainThread_withObject_waitUntilDone_("redraw:", None, False)
