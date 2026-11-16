@@ -89,6 +89,16 @@ def handle(cmd):
             send({"id": cmd.get("id"), "error": {"code": -32602, "message": "No target with given id found"}})
             return
         result = {}
+    elif method == "Target.getTargetInfo":
+        t = next((t for t in targets if t["targetId"] == params.get("targetId")), None)
+        if t is None:
+            send({"id": cmd.get("id"), "error": {"code": -32602, "message": "No target with given id found"}})
+            return
+        result = {"targetInfo": t}
+    elif method == "Test.setUrl":
+        for t in targets:
+            if t["targetId"] == params.get("targetId"):
+                t["url"] = params.get("url", "")
     elif method == "Test.emit":
         ev = {"method": params.get("method"), "params": params.get("params") or {}}
         if params.get("sessionId"):
