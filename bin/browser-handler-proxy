@@ -23,6 +23,7 @@ import signal
 import subprocess
 import sys
 import threading
+from urllib.parse import urlsplit
 from datetime import datetime
 from pathlib import Path
 
@@ -196,6 +197,18 @@ def parse_args(argv):
     return args
 
 
+def origin_of(url):
+    # scheme://host[:port] of an http(s)/ws(s) URL; None for about:blank, opaque origins or junk
+    try:
+        u = urlsplit(url)
+        host, port = u.hostname, u.port
+    except (ValueError, AttributeError):
+        return None
+    if u.scheme not in ("http", "https", "ws", "wss") or not host:
+        return None
+    return f"{u.scheme}://{host}" + (f":{port}" if port else "")
+
+
 def error_msg(id, reason, session_id=None):
     msg = {"id": id, "error": {"code": -32000, "message": "browser-handler: " + reason}}
     if session_id is not None:
@@ -248,6 +261,7 @@ class Proxy:
         self.pipe_seq = itertools.count(1)
         self.inflight = {}  # pipe_id -> (Client, original id) | Future (internal command)
         self.sessions = {}  # sessionId -> Client
+        self.session_target = {}  # sessionId -> targetId (to read the page's current URL)
         self.last_by_session = {}  # parent sessionId -> last Client that sent a command through it
         self.last_attacher = None
         self.target_owner = {}  # targetId -> Client that created it with Target.createTarget
@@ -476,6 +490,12 @@ class Proxy:
         method = msg.get("method")
         params = msg.get("params") or {}
         sid = msg.get("sessionId")
+        if method == "Target.attachedToTarget" and params.get("sessionId"):
+            tid = (params.get("targetInfo") or {}).get("targetId")
+            if tid:
+                self.session_target[params["sessionId"]] = tid
+        elif method == "Target.detachedFromTarget" and params.get("sessionId"):
+            self.session_target.pop(params["sessionId"], None)
         if self.hidden(method, params, sid):
             return
         if sid in self.parked_sids or params.get("sessionId") in self.parked_sids:
@@ -515,6 +535,25 @@ class Proxy:
 
     # --- Clients → browser ---
 
+    def site_of(self, msg):
+        # Async resolver for Gate.check: the command's own origin/url, else the session page's current URL
+        async def resolve():
+            params = msg.get("params") or {}
+            for key in ("origin", "url"):
+                v = params.get(key)
+                site = origin_of(v) if isinstance(v, str) else None
+                if site:
+                    return site
+            tid = self.session_target.get(msg.get("sessionId"))
+            if not tid:
+                return None
+            try:
+                info = (await self.internal("Target.getTargetInfo", {"targetId": tid})).get("targetInfo") or {}
+            except Exception:
+                return None
+            return origin_of(info.get("url") or "")
+        return resolve
+
     async def handle_command(self, client, msg, prev, done):
         try:
             cid = msg.get("id")
@@ -524,7 +563,7 @@ class Proxy:
             if self.owner_tid and (params.get("targetId") in self.hidden_tids or sid in self.hidden_sids):
                 client.send(error_msg(cid, "reserved tab (session name)", sid))
                 return
-            reason = await self.gate.check(client.name, method, params)
+            reason = await self.gate.check(client.name, method, params, site_of=self.site_of(msg))
             if prev is not None:
                 await prev
             if reason is not None:

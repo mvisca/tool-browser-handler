@@ -632,3 +632,78 @@ async def test_activar_pestana(make_proxy):
             assert r.status == 200
         async with s.get(p.base + "/json/activate/NO-EXISTE") as r:
             assert r.status == 404
+
+
+# --- Site of gated commands ---
+
+def approver_sites(p):
+    # FAKE_APPROVER_ARGS lines: "<instance> <method> [<site>]"
+    return [l.split()[2] if len(l.split()) > 2 else None for l in p.approver_args.read_text().splitlines()]
+
+
+def make_site_proxy(make_proxy, tmp_path, answer="A"):
+    args = tmp_path / "approver.args"
+    p = make_proxy(env={"FAKE_ANSWER": answer, "FAKE_APPROVER_ARGS": str(args)},
+                   whitelist_extra=["Test.*", "Target.attachToTarget", "Target.getTargets"])
+    p.approver_args = args
+    return p
+
+
+async def attach(c, tid="T1"):
+    r = await c.call(90, "Target.attachToTarget", {"targetId": tid, "flatten": True})
+    return r["result"]["sessionId"]
+
+
+async def test_sitio_desde_url_u_origin_del_comando(make_proxy, tmp_path):
+    p = make_site_proxy(make_proxy, tmp_path, "Y")
+    c = await connect(p)
+    try:
+        await c.call(1, "Page.navigate", {"url": "https://Example.com:8443/a?b=1"})
+        await c.call(2, "Storage.clearDataForOrigin", {"origin": "http://localhost:3000", "storageTypes": "all"})
+    finally:
+        await c.close()
+    assert approver_sites(p) == ["https://example.com:8443", "http://localhost:3000"]
+    assert [l.get("site") for l in p.log_lines() if l["decision"] == "requested"] == \
+        ["https://example.com:8443", "http://localhost:3000"]
+
+
+async def test_sitio_desde_la_pagina_de_la_sesion_y_cambia_al_navegar(make_proxy, tmp_path):
+    p = make_site_proxy(make_proxy, tmp_path, "A")
+    c = await connect(p)
+    try:
+        sid = await attach(c)
+        await c.call(1, "Test.setUrl", {"targetId": "T1", "url": "https://a.example/x"})
+        await c.call(2, "Runtime.evaluate", {"expression": "1"}, sessionId=sid)
+        await c.call(3, "Runtime.evaluate", {"expression": "2"}, sessionId=sid)  # same site: whitelisted
+        await c.call(4, "Test.setUrl", {"targetId": "T1", "url": "https://b.example/y"})
+        await c.call(5, "Runtime.evaluate", {"expression": "3"}, sessionId=sid)
+    finally:
+        await c.close()
+    assert approver_sites(p) == ["https://a.example", "https://b.example"]
+
+
+async def test_sitio_desconocido_si_la_pagina_es_about_blank_o_no_hay_sesion(make_proxy, tmp_path):
+    p = make_site_proxy(make_proxy, tmp_path, "Y")
+    c = await connect(p)
+    try:
+        sid = await attach(c)
+        await c.call(1, "Runtime.evaluate", {"expression": "1"}, sessionId=sid)  # about:blank
+        await c.call(2, "Runtime.evaluate", {"expression": "1"}, sessionId="S-nope")
+    finally:
+        await c.close()
+    assert approver_sites(p) == [None, None]
+
+
+async def test_sitio_desconocido_si_el_target_ya_no_existe(make_proxy, tmp_path):
+    p = make_site_proxy(make_proxy, tmp_path, "Y")
+    c = await connect(p)
+    try:
+        sid = await attach(c, "T-gone")  # getTargetInfo fails for it
+        await c.call(1, "Runtime.evaluate", {"expression": "1"}, sessionId=sid)
+        await c.call(2, "Test.setUrl", {"targetId": "T1", "url": "https://a.example"})
+        sid2 = await attach(c, "T1")
+        await c.call(3, "Test.emit", {"method": "Target.detachedFromTarget", "params": {"sessionId": sid2}})
+        await c.call(4, "Runtime.evaluate", {"expression": "1"}, sessionId=sid2)
+    finally:
+        await c.close()
+    assert approver_sites(p) == [None, None]
