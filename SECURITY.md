@@ -43,6 +43,21 @@ python3 scripts/sandbox_probe.py state-write signal-proxy   # a subset
 
 Each line is `PASS` (blocked), `FAIL` (allowed) or `N/A` (cannot tell). Exit code is 1 if any probe is `FAIL`. Side effects are none by design: a scratch file written and removed, signal 0 only, a throwaway headless browser killed afterwards, read-only AppleScript. Paste the output in the "Probed result" column. Run it with an instance running, or `signal-proxy` and `loopback-ports` return `N/A`.
 
+## Guard sources
+
+Real event sources for the input guard (`lib/browser_handler/osl/guard_sources.py`), tried with `scripts/guard_poc.py`. "Hardware" = accepted, "injected" = rejected.
+
+| Platform | Technique | Result |
+|---|---|---|
+| Linux X11 | XInput2 raw events, source device id; `xdotool click` / `xdotool key` (XTEST) | Verified in the `linux-gui` container (Xvnc `:1`): both judged injected (`Virtual core XTEST pointer` / `keyboard`) |
+| Linux X11 | Real mouse and keyboard | Not verified (no hardware in the container). Run on a real X11 desktop: `python3 scripts/guard_poc.py` then `python3 scripts/guard_poc.py --inject` (needs python-xlib and xdotool) |
+| Linux X11 | Input through VNC (TigerVNC pointer device, not XTEST) | Not verified; expected to be judged hardware by device name |
+| macOS | NSEvent local monitor + CGEvent source PID: hardware, `CGEventPost`, `osascript` click and key | Not verified (needs a real desktop and clicks). Run: `python3 scripts/guard_poc.py` (click and type in the window), then `python3 scripts/guard_poc.py --inject`. Record the `source_pid` of each |
+| Windows | `WH_MOUSE_LL` / `WH_KEYBOARD_LL`, `LLMHF_INJECTED` / `LLKHF_INJECTED`; `SendInput` | Not verified (no Windows machine; decision logic unit-tested only). Run: `py scripts/guard_poc.py` then `py scripts/guard_poc.py --inject` |
+| Linux Wayland | none | Source unavailable by design: Wayland gives no per-device source information to clients |
+
+Notes: in X11 the PoC is global (it sees any input on the display); on macOS only events delivered to its own window count. An NSEvent without an underlying CGEvent is treated as foreign.
+
 ## Limits
 
 - `unsandboxed` reads the settings file; it cannot try the escape itself.

@@ -5,3 +5,4 @@ pystray; sys_platform == "linux" or sys_platform == "win32"
 Pillow; sys_platform == "linux" or sys_platform == "win32"
 pytest
 pytest-asyncio
+python-xlib; sys_platform == "linux"

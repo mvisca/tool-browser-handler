@@ -1,8 +1,8 @@
 """Real-input guard: tells hardware input from injected input for approval controls.
 
 Everything platform specific is data on an Event (filled by a platform event source) so the decision logic runs
-on any host. The event sources themselves (NSEvent local monitor, WH_*_LL hooks, XInput2) are NOT implemented
-here: they must produce Event objects and are only exercised on real hardware.
+on any host. The event sources (NSEvent local monitor, WH_*_LL hooks, XInput2) live in guard_sources.py and
+are passed as `source=`.
 Source fields per platform:
   darwin: source_pid  = CGEvent kCGEventSourceUnixProcessID (0 = hardware)
   win32:  flags       = MSLLHOOKSTRUCT.flags (clicks) / KBDLLHOOKSTRUCT.flags (keys)
