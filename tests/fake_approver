@@ -13,6 +13,11 @@ if log:
     with open(log, "a") as f:
         f.write(method + "\n")
 
+args_log = os.environ.get("FAKE_APPROVER_ARGS")
+if args_log:
+    with open(args_log, "a") as f:
+        f.write(" ".join(sys.argv[1:2] + sys.argv[2:3] + sys.argv[4:]) + "\n")
+
 answer = os.environ.get("FAKE_ANSWER", "N")
 if answer == "hang":
     child = os.environ.get("FAKE_APPROVER_CHILD")

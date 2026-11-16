@@ -11,7 +11,7 @@ from pathlib import Path
 
 import psutil
 
-METHOD_RE = re.compile(r"^[A-Z][A-Za-z]+\.[A-Za-z]+\*?$")
+METHOD_RE = re.compile(r"^[A-Z][A-Za-z]+\.[A-Za-z]+\*?(@\S+)?$")
 TTL_RE = re.compile(r"^#\s*ttl\s+(\S+)\s+(\d+)\s*$")
 WRITE_TTL = 5 * 86400   # 5 days: writes and general interaction
 STRICT_TTL = 1 * 86400  # 1 day: cookies/storage, Fetch interception, devices, GPS
@@ -42,6 +42,15 @@ PAUSED = "human in control (paused)"
 DENIED = "denied by the human"
 TIMEOUT = "no answer from the human (timeout)"
 REASONS = {"paused": PAUSED, "N": DENIED, "timeout": TIMEOUT}
+
+
+def make_key(method, site=None):
+    return f"{method}@{site}" if site else method
+
+
+def split_key(key):
+    method, _, site = key.partition("@")
+    return method, (site or None)
 
 
 def summary(params):
@@ -84,11 +93,12 @@ class Whitelist:
             shutil.copyfile(self.seed_path, self.path)
         self._stamp = None
         self._exact = set()
-        self._prefixes = []
+        self._prefixes = set()  # (prefix, site)
         self._expires = {}
         self._reload()
 
-    def _ttl_for(self, method):
+    def _ttl_for(self, key):
+        method = split_key(key)[0]
         return method_ttl(method, self._seed, write_ttl=self.ttl, strict_ttl=self.strict_ttl)
 
     def _approval_times(self):
@@ -102,7 +112,7 @@ class Whitelist:
                     continue
                 e = json.loads(line)
                 if e.get("decision") == "A" and "method" in e and "ts" in e:
-                    times[e["method"]] = int(datetime.fromisoformat(e["ts"]).timestamp())
+                    times[make_key(e["method"], e.get("site"))] = int(datetime.fromisoformat(e["ts"]).timestamp())
         except Exception:
             pass
         return times
@@ -124,7 +134,7 @@ class Whitelist:
                 body.append(raw)
 
         approvals = None
-        exact, prefixes, expires, out_lines = set(), [], {}, []
+        exact, prefixes, expires, out_lines = set(), set(), {}, []
         dirty = False
         for raw in body:
             line = raw.strip()
@@ -152,8 +162,9 @@ class Whitelist:
                 expires[line] = exp
                 out_lines.append(f"# ttl {line} {exp}")
             out_lines.append(line)
-            if line.endswith("*"):
-                prefixes.append(line[:-1])
+            method, site = split_key(line)
+            if method.endswith("*"):
+                prefixes.add((method[:-1], site))
             else:
                 exact.add(line)
 
@@ -165,31 +176,39 @@ class Whitelist:
             stamp = (st.st_mtime_ns, st.st_size)
         self._exact, self._prefixes, self._expires, self._stamp = exact, prefixes, expires, stamp
 
-    def allows(self, method):
+    def allows(self, method, site=None):
         self._reload()
         ttl = self._ttl_for(method)
         if ttl == 0:
             return False
-        if method in self._exact:
+        if method in self._exact or (site and make_key(method, site) in self._exact):
             return True
         strict = ttl == self.strict_ttl
         return any(
-            method.startswith(p) and (not strict or self._ttl_for(p + "*") == self.strict_ttl)
-            for p in self._prefixes
+            method.startswith(p) and (ps is None or ps == site)
+            and (not strict or self._ttl_for(p + "*") == self.strict_ttl)
+            for p, ps in self._prefixes
         )
 
     def list(self):
         self._reload()
         return [l.strip() for l in self.path.read_text().splitlines() if l.strip() and not l.strip().startswith("#")]
 
-    def add(self, method):
-        if not METHOD_RE.match(method or ""):
-            raise ValueError(f"invalid method: {method!r}")
-        ttl = self._ttl_for(method)
+    def _has(self, key):
+        method, site = split_key(key)
+        if method.endswith("*"):
+            return (method[:-1], site) in self._prefixes
+        return key in self._exact
+
+    def add(self, method, site=None):
+        key = make_key(method, site)
+        if not METHOD_RE.match(method or "") or not METHOD_RE.match(key) or (site and "@" in site):
+            raise ValueError(f"invalid method: {key!r}")
+        ttl = self._ttl_for(key)
         if ttl == 0:
             raise ValueError(f"method cannot be persisted for security reasons: {method!r}")
         self._reload()
-        if method in self._exact or (method.endswith("*") and method[:-1] in self._prefixes):
+        if self._has(key):
             return False
         text = self.path.read_text()
         now = int(self._now())
@@ -197,22 +216,23 @@ class Whitelist:
             if text and not text.endswith("\n"):
                 f.write("\n")
             if ttl is not None:
-                f.write(f"# ttl {method} {int(now + ttl)}\n")
-            f.write(method + "\n")
+                f.write(f"# ttl {key} {int(now + ttl)}\n")
+            f.write(key + "\n")
         self._reload()
         return True
 
-    def remove(self, method):
-        if not METHOD_RE.match(method or ""):
-            raise ValueError(f"invalid method: {method!r}")
+    def remove(self, method, site=None):
+        key = make_key(method, site)
+        if not METHOD_RE.match(method or "") or not METHOD_RE.match(key) or (site and "@" in site):
+            raise ValueError(f"invalid method: {key!r}")
         self._reload()
-        if method not in self._exact and not (method.endswith("*") and method[:-1] in self._prefixes):
+        if not self._has(key):
             return False
         out = []
         for raw in self.path.read_text().splitlines():
             s = raw.strip()
             m_ttl = TTL_RE.match(s)
-            if s == method or (m_ttl and m_ttl.group(1) == method):
+            if s == key or (m_ttl and m_ttl.group(1) == key):
                 continue
             out.append(raw)
         self.path.write_text("\n".join(out) + ("\n" if out else ""))
@@ -225,7 +245,7 @@ class ActionLog:
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
-    def write(self, instance, client, method, params, decision, ms):
+    def write(self, instance, client, method, params, decision, ms, site=None):
         entry = {
             "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
             "instance": instance,
@@ -235,6 +255,8 @@ class ActionLog:
             "decision": decision,
             "ms": ms,
         }
+        if site:
+            entry["site"] = site
         with open(self.path, "a") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -252,40 +274,50 @@ class Gate:
 
     @property
     def pending(self):
-        return [{"method": m, "since": since} for m, (_, since) in self._open.items()]
+        return [{"method": split_key(k)[0], "since": since} for k, (_, since) in self._open.items()]
 
-    async def check(self, client, method, params):
+    async def check(self, client, method, params, site_of=None):
         t0 = time.monotonic()
+        site = None
         if self.paused_path.exists():
             decision = "paused"
         elif self.whitelist.allows(method):
             decision = "whitelist"
         else:
-            # Log on arrival: if the client leaves while waiting, it stays "cancelled"
-            self.log.write(self.instance, client, method, params, "requested", 0)
-            try:
-                decision = await self._ask(method, params)
-            except asyncio.CancelledError:
-                ms = int((time.monotonic() - t0) * 1000)
-                self.log.write(self.instance, client, method, params, "cancelled", ms)
-                raise
+            if site_of is not None:
+                try:
+                    site = await site_of() or None
+                except Exception:
+                    site = None  # unknown site: never more permissive
+            if site is not None and self.whitelist.allows(method, site):
+                decision = "whitelist"
+            else:
+                # Log on arrival: if the client leaves while waiting, it stays "cancelled"
+                self.log.write(self.instance, client, method, params, "requested", 0, site=site)
+                try:
+                    decision = await self._ask(method, params, site)
+                except asyncio.CancelledError:
+                    ms = int((time.monotonic() - t0) * 1000)
+                    self.log.write(self.instance, client, method, params, "cancelled", ms, site=site)
+                    raise
         ms = int((time.monotonic() - t0) * 1000)
-        self.log.write(self.instance, client, method, params, decision, ms)
+        self.log.write(self.instance, client, method, params, decision, ms, site=site)
         return REASONS.get(decision)
 
-    async def _ask(self, method, params):
-        # If a prompt is already open for this method, share its answer
-        if method in self._open:
-            return await asyncio.shield(self._open[method][0])
+    async def _ask(self, method, params, site=None):
+        # If a prompt is already open for this method and site, share its answer
+        key = make_key(method, site)
+        if key in self._open:
+            return await asyncio.shield(self._open[key][0])
         fut = asyncio.get_running_loop().create_future()
-        self._open[method] = (fut, datetime.now().astimezone().isoformat(timespec="seconds"))
+        self._open[key] = (fut, datetime.now().astimezone().isoformat(timespec="seconds"))
         try:
             async with self._lock:
                 # An earlier A may have added it to the whitelist while we waited our turn
-                if self.whitelist.allows(method):
+                if self.whitelist.allows(method, site):
                     decision = "whitelist"
                 else:
-                    decision = await self._run_approver(method, params)
+                    decision = await self._run_approver(method, params, site)
             fut.set_result(decision)
             return decision
         except BaseException:
@@ -293,12 +325,15 @@ class Gate:
                 fut.set_result("N")
             raise
         finally:
-            self._open.pop(method, None)
+            self._open.pop(key, None)
 
-    async def _run_approver(self, method, params):
+    async def _run_approver(self, method, params, site=None):
+        argv = [*self.approver_cmd, self.instance, method, summary(params)]
+        if site:
+            argv.append(site)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *self.approver_cmd, self.instance, method, summary(params),
+                *argv,
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
@@ -320,7 +355,7 @@ class Gate:
             return "N"
         if answer == "A":
             try:
-                self.whitelist.add(method)
+                self.whitelist.add(method, site)
             except ValueError:
                 pass  # odd method name: approved this time, not persisted
         return answer

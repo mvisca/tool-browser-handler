@@ -326,3 +326,153 @@ async def test_gate_serializa_metodos_distintos(wl, log, state_dir, approver_log
     r = await asyncio.gather(g.check(1, "Page.navigate", {}), g.check(1, "Input.dispatchKeyEvent", {}))
     assert r == ["denied by the human"] * 2
     assert sorted(approver_calls(approver_log)) == ["Input.dispatchKeyEvent", "Page.navigate"]
+
+
+# --- Method and site ---
+
+A_SITE, B_SITE = "https://a.example", "https://b.example"
+
+
+def _site(v):
+    async def f():
+        return v
+    return f
+
+
+def test_scoped_entry_allows_only_its_site(wl):
+    assert wl.add("Runtime.evaluate", A_SITE)
+    assert not wl.add("Runtime.evaluate", A_SITE)
+    assert wl.allows("Runtime.evaluate", A_SITE)
+    assert not wl.allows("Runtime.evaluate", B_SITE)
+    assert not wl.allows("Runtime.evaluate")
+    assert not wl.allows("Runtime.evaluate", None)
+    assert f"Runtime.evaluate@{A_SITE}" in wl.list()
+
+
+def test_unscoped_entry_allows_any_site(wl):
+    wl.add("Runtime.evaluate")
+    assert wl.allows("Runtime.evaluate", A_SITE) and wl.allows("Runtime.evaluate", B_SITE)
+    assert wl.allows("Runtime.evaluate")
+
+
+def test_scoped_prefix(wl):
+    wl.add("Input.dispatch*", A_SITE)
+    assert wl.allows("Input.dispatchMouseEvent", A_SITE)
+    assert not wl.allows("Input.dispatchMouseEvent", B_SITE)
+    assert not wl.allows("Input.dispatchMouseEvent")
+
+
+def test_scoped_ttl_reload_and_remove(state_dir):
+    t = [1_000_000]
+    w = Whitelist(state_dir / "whitelist", SEED, now_fn=lambda: t[0])
+    w.add("Runtime.evaluate", A_SITE)
+    w.add("Network.getCookies", A_SITE)
+    text = (state_dir / "whitelist").read_text()
+    assert f"# ttl Runtime.evaluate@{A_SITE} {t[0] + 5 * 86400}" in text
+    assert f"# ttl Network.getCookies@{A_SITE} {t[0] + 86400}" in text
+    w2 = Whitelist(state_dir / "whitelist", SEED, now_fn=lambda: t[0])
+    assert w2.allows("Runtime.evaluate", A_SITE)
+    t[0] += 86400 + 1
+    assert not w.allows("Network.getCookies", A_SITE)
+    assert w.allows("Runtime.evaluate", A_SITE)
+    assert w.remove("Runtime.evaluate", A_SITE)
+    assert not w.remove("Runtime.evaluate", A_SITE)
+    assert not w.allows("Runtime.evaluate", A_SITE)
+    assert "Runtime.evaluate" not in (state_dir / "whitelist").read_text()
+    t[0] += 5 * 86400
+    assert not w.allows("Runtime.evaluate", A_SITE)
+
+
+def test_remove_scoped_leaves_unscoped(wl):
+    wl.add("Runtime.evaluate")
+    wl.add("Runtime.evaluate", A_SITE)
+    assert wl.remove("Runtime.evaluate", A_SITE)
+    assert wl.allows("Runtime.evaluate", B_SITE)
+
+
+def test_legacy_file_loads_unchanged(state_dir):
+    now = int(time.time())
+    (state_dir / "whitelist").write_text(f"Browser.getVersion\n# ttl Page.navigate {now + 100}\nPage.navigate\n")
+    w = Whitelist(state_dir / "whitelist", SEED)
+    assert w.allows("Page.navigate", A_SITE) and w.allows("Page.navigate")
+    assert w.list() == ["Browser.getVersion", "Page.navigate"]
+
+
+def test_invalid_site_rejected(wl):
+    with pytest.raises(ValueError):
+        wl.add("Runtime.evaluate", "https://a b")
+    with pytest.raises(ValueError):
+        wl.add("Browser.setPermission", A_SITE)
+
+
+def test_actionlog_site(log, state_dir):
+    log.write("default", 1, "Page.navigate", {}, "Y", 1, site=A_SITE)
+    log.write("default", 1, "Page.navigate", {}, "Y", 1)
+    a, b = log_lines(state_dir)
+    assert a["site"] == A_SITE and "site" not in b
+
+
+async def test_gate_a_scoped_then_other_site_asks(wl, log, state_dir, approver_log, monkeypatch):
+    monkeypatch.setenv("FAKE_ANSWER", "A")
+    g = make_gate(wl, log, state_dir)
+    assert await g.check(1, "Runtime.evaluate", {}, _site(A_SITE)) is None
+    assert f"Runtime.evaluate@{A_SITE}" in wl.list() and "Runtime.evaluate" not in wl.list()
+    assert await g.check(1, "Runtime.evaluate", {}, _site(A_SITE)) is None
+    assert approver_calls(approver_log) == ["Runtime.evaluate"]
+    assert await g.check(1, "Runtime.evaluate", {}, _site(B_SITE)) is None
+    assert approver_calls(approver_log) == ["Runtime.evaluate"] * 2
+    lines = log_lines(state_dir)
+    assert [(e["decision"], e.get("site")) for e in lines] == [
+        ("requested", A_SITE), ("A", A_SITE), ("whitelist", A_SITE),
+        ("requested", B_SITE), ("A", B_SITE),
+    ]
+
+
+async def test_gate_a_without_site_stores_plain_method(wl, log, state_dir, approver_log, monkeypatch):
+    monkeypatch.setenv("FAKE_ANSWER", "A")
+    g = make_gate(wl, log, state_dir)
+    assert await g.check(1, "Runtime.evaluate", {}, _site(None)) is None
+    assert "Runtime.evaluate" in wl.list()
+
+
+async def test_gate_site_of_not_awaited_when_allowed(wl, log, state_dir, approver_log):
+    calls = []
+
+    async def site_of():
+        calls.append(1)
+        return A_SITE
+
+    g = make_gate(wl, log, state_dir)
+    assert await g.check(1, "Browser.getVersion", {}, site_of) is None
+    assert calls == []
+
+
+async def test_gate_site_of_failure_is_unknown_site(wl, log, state_dir, approver_log, monkeypatch):
+    monkeypatch.setenv("FAKE_ANSWER", "Y")
+    wl.add("Runtime.evaluate", A_SITE)
+
+    async def boom():
+        raise RuntimeError("target gone")
+
+    g = make_gate(wl, log, state_dir)
+    assert await g.check(1, "Runtime.evaluate", {}, boom) is None
+    assert approver_calls(approver_log) == ["Runtime.evaluate"]
+
+
+async def test_gate_approver_argv_with_and_without_site(wl, log, state_dir, approver_log, tmp_path, monkeypatch):
+    args = tmp_path / "args.log"
+    monkeypatch.setenv("FAKE_APPROVER_ARGS", str(args))
+    monkeypatch.setenv("FAKE_ANSWER", "Y")
+    g = make_gate(wl, log, state_dir)
+    await g.check(1, "Page.navigate", {}, _site(A_SITE))
+    await g.check(1, "Page.navigate", {})
+    assert args.read_text().splitlines() == [f"default Page.navigate {A_SITE}", "default Page.navigate"]
+
+
+async def test_gate_concurrent_different_sites_ask_separately(wl, log, state_dir, approver_log, monkeypatch):
+    monkeypatch.setenv("FAKE_ANSWER", "Y")
+    g = make_gate(wl, log, state_dir)
+    t1 = asyncio.create_task(g.check(1, "Page.navigate", {}, _site(A_SITE)))
+    t2 = asyncio.create_task(g.check(2, "Page.navigate", {}, _site(B_SITE)))
+    assert await t1 is None and await t2 is None
+    assert approver_calls(approver_log) == ["Page.navigate"] * 2
