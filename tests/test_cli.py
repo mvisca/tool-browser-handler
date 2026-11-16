@@ -279,6 +279,22 @@ def test_whitelist(cli):
     assert cli.run("whitelist", "rm", "Page.navigate").returncode != 0
 
 
+def test_whitelist_site(cli):
+    wl = cli.state / "whitelist"
+    site = "https://example.com"
+    cli.run("whitelist", "add", "Input.dispatchMouseEvent", "--site", site, check=True)
+    assert f"Input.dispatchMouseEvent@{site}" in wl.read_text().splitlines()
+    cli.run("whitelist", "add", "Page.navigate", check=True)
+    lines = cli.run("whitelist", "list", check=True).stdout.splitlines()
+    scoped = [l for l in lines if l.startswith("Input.dispatchMouseEvent")]
+    assert scoped and site in scoped[0] and "any site" not in scoped[0]
+    assert "any site" in [l for l in lines if l.startswith("Page.enable")][0]
+    assert cli.run("whitelist", "rm", "Input.dispatchMouseEvent", check=False).returncode != 0
+    cli.run("whitelist", "rm", "Input.dispatchMouseEvent", "--site", site, check=True)
+    assert f"Input.dispatchMouseEvent@{site}" not in wl.read_text()
+    assert cli.run("whitelist", "add", "Page.navigate", "--site").returncode != 0
+
+
 def test_status_json(cli):
     r = cli.run("status", "--json")
     assert r.returncode == 3
