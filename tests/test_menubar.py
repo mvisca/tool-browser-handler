@@ -441,3 +441,31 @@ def test_pystray_prueba_backends(pyst):
     seen.clear()
     env = {}
     assert pyst.load_pystray(False, env, importer("gtk")) is None and seen == [None]
+
+
+def test_cli_outcome_resume_and_whitelist(mb):
+    assert mb.cli_outcome(["resume"], 0) == "Resumed"
+    assert mb.cli_outcome(["resume"], 1, "", "Challenge not passed\nmore") == "Resume not done: Challenge not passed"
+    assert mb.cli_outcome(["resume"], 2, "out message", "") == "Resume not done: out message"
+    assert mb.cli_outcome(["resume"], 3) == "Resume not done: exit 3"
+    assert mb.cli_outcome(["whitelist", "add", "x"], 1, "", "denied") == "Whitelist change not done: denied"
+    assert mb.cli_outcome(["whitelist", "add", "x"], 0) == "Whitelist updated"
+
+
+def test_cli_outcome_keeps_repair_and_is_silent_otherwise(mb):
+    assert mb.cli_outcome(mb.REPAIR_ARGS, 0, "FIXED a") == mb.summary("FIXED a", 0)
+    assert mb.cli_outcome(["pause"], 1, "", "boom") is None and mb.cli_outcome(["stop", "x"], 0) is None
+
+
+def test_frontends_notify_resume_outcome(mb, appkit, pyst, monkeypatch):
+    import types
+    from unittest import mock
+    cases = [(0, "", "Resumed"), (1, "Challenge not passed\n", "Resume not done: Challenge not passed")]
+    for rc, err, want in cases:
+        run = mock.Mock(return_value=types.SimpleNamespace(returncode=rc, stdout="", stderr=err))
+        monkeypatch.setattr("subprocess.run", run)
+        seen = []
+        t = types.SimpleNamespace(busy=False, icon=mock.Mock(), tick=lambda: None, notify=seen.append)
+        monkeypatch.setattr("threading.Thread", lambda target, daemon: types.SimpleNamespace(start=target))
+        pyst.Tray.run_cli(t, ["resume"])
+        assert seen == [want]

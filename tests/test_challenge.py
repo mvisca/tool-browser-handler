@@ -130,13 +130,6 @@ def test_schedule_period_and_visibility():
     assert not s.visible(a - 0.01) and s.visible(a) and s.visible(a + 0.19) and not s.visible(a + 0.21)
 
 
-def test_schedule_validity_window_up_to_08_after_ok():
-    s = ch.OkSchedule(random.Random(3))
-    a = s.starts_until(10)[0]
-    assert s.valid(a) and s.valid(a + 0.2 + 0.8)
-    assert not s.valid(a + 0.2 + 0.81) and not s.valid(a - 0.01)
-
-
 def test_schedule_flash_rate_below_three_per_second():
     s = ch.OkSchedule(random.Random(9))
     starts = s.starts_until(100)
@@ -229,20 +222,15 @@ def test_only_real_button_ever_has_text():
     assert seen == {0, 1}
 
 
-def test_click_real_within_window_is_ok():
+def test_click_real_button_is_ok_at_any_moment_of_the_final_step():
     f, clock = start_final()
     a = f.schedule.starts_until(20)[0]
-    clock.t = f.final_t0 + a + 0.5
-    f.field.step(clock.t)
-    assert click_ball(f, f.real) == "ok"
-
-
-def test_click_real_outside_window_is_wrong():
-    f, clock = start_final()
-    a = f.schedule.starts_until(20)[0]
-    clock.t = f.final_t0 + a + 1.5
-    f.field.step(clock.t)
-    assert click_ball(f, f.real) == "wrong"
+    offsets = [0.0, a - 0.05, a, a + 0.1, a + 0.21, a + 0.9, a + 1.5, a + 2.0, ch.FINAL_SECS - 0.05]
+    for off in offsets:
+        g, clock = start_final()
+        clock.t = g.final_t0 + off
+        g.field.step(clock.t)
+        assert click_ball(g, g.real) == "ok", off
 
 
 def test_click_decoy_is_wrong_even_while_ok_is_showing():
@@ -252,6 +240,18 @@ def test_click_decoy_is_wrong_even_while_ok_is_showing():
     f.field.step(clock.t)
     decoy = (f.real + 1) % 3
     assert click_ball(f, decoy) == "wrong"
+
+
+def test_click_decoy_is_wrong_at_any_moment():
+    for off in (0.0, 1.5, 4.0):
+        f, clock = start_final()
+        clock.t = f.final_t0 + off
+        f.field.step(clock.t)
+        assert click_ball(f, (f.real + 2) % 3) == "wrong"
+
+
+def test_ok_grace_is_gone():
+    assert not hasattr(ch, "OK_GRACE") and not hasattr(ch.OkSchedule, "valid")
 
 
 def test_click_on_empty_box_is_ignored():
@@ -293,6 +293,52 @@ def test_bars_time_out_at_overall_secs():
 
 def test_blind_guess_probability_is_one_in_3000():
     assert ch.GUESS_ODDS == 3000
+
+
+# --- result screen ---
+
+def test_result_screen_holds_each_verdict_before_returning_it():
+    for verdict, secs, word in (("wrong", 1.5, "Not confirmed"), ("injected", 1.5, "Not confirmed"),
+                                ("timeout", 1.5, "Not confirmed"), ("ok", 0.7, "Confirmed")):
+        f, clock = make_flow()
+        assert f.conclude(verdict) is None
+        texts = [it[3] for it in f.scene() if it[0] == "text"]
+        assert word in texts
+        clock.t += secs - 0.01
+        assert f.tick(clock()) is None
+        clock.t += 0.02
+        assert f.tick(clock()) == verdict
+
+
+def test_result_screen_gives_a_plain_reason():
+    for verdict in ("wrong", "injected", "timeout"):
+        f, _ = make_flow()
+        f.conclude(verdict)
+        assert len([it for it in f.scene() if it[0] == "text"]) >= 2
+    f, _ = make_flow()
+    f.conclude("ok")
+    assert ch.T("confirmed") in [it[3] for it in f.scene() if it[0] == "text"]
+
+
+def test_cancel_closes_without_a_result_screen():
+    f, _ = make_flow()
+    assert f.conclude("cancel") == "cancel"
+
+
+def test_input_is_ignored_during_the_result_screen():
+    f, clock = start_final()
+    f.conclude("wrong")
+    assert click_ball(f, f.real) is None
+    f2, _ = make_flow()
+    f2.conclude("wrong")
+    assert f2.press(ch.knob_x(0), ch.TRACK_Y) is None and not f2.dragging
+
+
+def test_deadline_does_not_replace_a_pending_result():
+    f, clock = make_flow(secs=5)
+    f.conclude("ok")
+    clock.t = 100.0
+    assert f.tick(clock()) == "ok"
 
 
 # --- scene (display list) ---
@@ -491,6 +537,8 @@ def test_tk_drag_flow_and_timeout():
             frame(tk, clock)
         clock.t += 100
         frame(tk, clock, 0)
+        assert not tk.destroyed
+        frame(tk, clock, 2)
 
     r, tk = run(script, clock)
     assert r == "timeout" and tk.destroyed
@@ -505,8 +553,12 @@ def test_tk_wrong_release():
         st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
         st.binds["<B1-Motion>"](Ev(ch.knob_x(bad), ch.TRACK_Y))
         st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(bad), ch.TRACK_Y))
+        assert not tk.destroyed
+        assert any("Not confirmed" in str(kw.get("text")) for _, _, kw in (frame(tk, clock) or tk.stage().items))
+        frame(tk, clock, 2)
 
-    assert run(script)[0] == "wrong"
+    clock = Clock()
+    assert run(script, clock)[0] == "wrong"
 
 
 def test_tk_guard_rejection_is_injected():
@@ -518,8 +570,10 @@ def test_tk_guard_rejection_is_injected():
         st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
         st.binds["<B1-Motion>"](Ev(ch.knob_x(z), ch.TRACK_Y))
         st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(z), ch.TRACK_Y))
+        frame(tk, clock, 2)
 
-    assert run(script, guard=g)[0] == "injected"
+    clock = Clock()
+    assert run(script, clock, guard=g)[0] == "injected"
     assert len(g.events) == 1
 
 
