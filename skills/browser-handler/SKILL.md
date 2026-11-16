@@ -91,6 +91,17 @@ Paths per OS (`BROWSER_HANDLER_STATE_DIR` / `BROWSER_HANDLER_DATA_DIR` override 
 
 Handled automatically (no action): instances whose session died are collected by `status`, `start` and `mcp-serve`; logs of stopped instances are deleted after 3 days; after the last session closes, all instances stop and their profiles are deleted.
 
+## 5b. Reporting a problem or improvement
+
+Draft an issue when: a `doctor` FAIL is not covered by the table above, the same failure persists after `doctor --fix`, or the user suggests an improvement. Publishing is outward-facing: never run `gh issue create` without the user's explicit OK.
+
+1. `browser-handler doctor --report --output <file>`: anonymized Markdown (no home paths, session names, URLs/hostnames, usernames or tab titles). Check it before showing it.
+2. `gh issue list --repo mvisca-tfs/tool-browser-handler --search '<key words>'`: if an open issue matches, point the user to it instead of creating one.
+3. Show the user the draft (title + body from the report) and ask whether to publish.
+4. Only if they agree: `gh issue create --repo mvisca-tfs/tool-browser-handler --title '<title>' --body-file <file>`.
+
+Without `gh` or access to the repo: show the report and give https://github.com/mvisca-tfs/tool-browser-handler/issues/new for the user to open manually.
+
 ## 6. Limits (non-negotiable)
 
 - Never bypass the proxy: do not edit `<state>/*` (paused, whitelist, ports, instances), do not kill the proxy or the browser with `kill`, do not launch browsers with `--remote-debugging-port`, do not speak CDP directly, do not use osascript on the dialog.
