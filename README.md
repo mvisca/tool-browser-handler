@@ -95,7 +95,7 @@ browser-handler start [browser] [--profile P]     # launches an instance (if alr
 browser-handler stop [instance|--all]             # closes it (no name: the only one running)
 browser-handler status [--json]                   # instances, pause, pending approvals and other debugging ports
 browser-handler pause | resume                    # human in control / the model acts again
-browser-handler whitelist [list|add M|rm M]       # CDP methods approved without asking
+browser-handler whitelist [list|add M|rm M] [--site ORIGIN]  # CDP methods approved without asking
 browser-handler actions [n]                       # last n actions from the log (20)
 browser-handler use [browser]                     # shows or sets the default browser
 browser-handler list                              # supported and installed browsers
@@ -210,7 +210,9 @@ Every command from the model to the browser goes through the proxy:
 
 1. **Pause** active → rejected ("human in control (paused)"), including whitelisted
    ones.
-2. Method in the **whitelist** → passes.
+2. Method in the **whitelist** (for this site, or an entry without a site) → passes.
+   The site is the origin (scheme + host + port) from the command's own `origin`/`url`
+   or the current URL of the page it targets.
 3. Everything else → system dialog in plain language: what the assistant wants to do,
    what it means, the **control granted** (■□□ LOW looks, ■■□ MEDIUM acts in the page,
    ■■■ HIGH touches your data or computer or runs code), the browser instance and the
@@ -218,7 +220,9 @@ Every command from the model to the browser goes through the proxy:
    - **N — Deny**: the model receives "denied by the human".
    - **Y — Only this time**.
    - **A — For 5 days / 1 day / Until removed**: adds the method to the whitelist for that
-     long (any site). Permissions, downloads and files are never remembered: no A button.
+     long, **on that site only** (the dialog says "on example.com only" and the button names
+     the site; navigating the same tab to another site asks again). Browser-level commands
+     with no site are remembered for any site. Permissions, downloads and files are never remembered: no A button.
    - No answer within 120 s: denies (live countdown on macOS and tkinter; a fixed line on
      zenity, kdialog and the AppleScript fallback).
    - Commands without a specific explanation (generic text or unrecognized, shown as HIGH)
@@ -231,18 +235,23 @@ approval.
 
 ### Whitelist
 
-- File: `~/.local/state/browser-handler/whitelist`, one method per line
-  (`Domain.method`, wildcard only at the end: `Network.get*`). Editable by
+- File: `~/.local/state/browser-handler/whitelist`, one entry per line:
+  `Domain.method` (any site) or `Domain.method@origin` (that exact site only, e.g.
+  `Runtime.evaluate@https://example.com`). Wildcard only at the end of the method:
+  `Network.get*`. Entries without a site (older files, the seed) keep meaning "any site".
+  If the site cannot be resolved, only entries without a site match. Editable by
   hand; the proxy rereads it when it changes.
 - It is created from `share/whitelist.seed`: enabling domains, targets and
   sessions, and reads (DOM and accessibility trees, network bodies).
   Navigating, input, evaluating JS and screenshots require approval.
-- `whitelist add|rm` validate the method format.
+- `whitelist list` prints each entry with its site (`any site` when unscoped);
+  `whitelist add|rm M --site https://example.com` scopes the entry (without `--site`
+  it is the any-site entry). Both validate the method format.
 
 ### Action log
 
 `~/.local/state/browser-handler/actions.jsonl`, one line per command with
-instance, client, method, parameters (summarized) and decision:
+instance, client, method, site (when known), parameters (summarized) and decision:
 
 | Decision | Meaning |
 |---|---|
@@ -338,7 +347,7 @@ browser-handler mcp [dir] [--instance N]              # status
   (`mcp__browser-handler-chrome-qa__navigate_page`, …). An agent without
   `tools` inherits all of them, including those of the other servers.
 - Dialogs, whitelist and pause are global: the dialog states the instance,
-  but `A` and `pause` affect all of them.
+  but `A` and `pause` affect all of them (`A` stays limited to the site it was asked on).
 - Several clients on one instance: the proxy delivers the `attachedToTarget`
   and the events of a new tab to the client that created it. This way a
   client does not miss the load events of its own navigation.
