@@ -240,6 +240,23 @@ async def test_gate_n(wl, log, state_dir, approver_log, monkeypatch):
     assert log_lines(state_dir)[-1]["decision"] == "N"
 
 
+@pytest.mark.parametrize("answer,decision", [("N wrong", "wrong"), ("N injected", "injected")])
+async def test_gate_failed_challenge_is_logged_and_denied(wl, log, state_dir, approver_log, monkeypatch, answer,
+                                                          decision):
+    monkeypatch.setenv("FAKE_ANSWER", answer)
+    g = make_gate(wl, log, state_dir)
+    assert await g.check(1, "Page.navigate", {}) == "denied by the human"
+    assert [e["decision"] for e in log_lines(state_dir)] == ["requested", decision]
+    assert not wl.allows("Page.navigate")
+
+
+async def test_gate_unknown_n_suffix_is_plain_n(wl, log, state_dir, approver_log, monkeypatch):
+    monkeypatch.setenv("FAKE_ANSWER", "N whatever")
+    g = make_gate(wl, log, state_dir)
+    assert await g.check(1, "Page.navigate", {}) == "denied by the human"
+    assert log_lines(state_dir)[-1]["decision"] == "N"
+
+
 async def test_gate_respuesta_rara_deniega(wl, log, state_dir, approver_log, monkeypatch):
     monkeypatch.setenv("FAKE_ANSWER", "quizas")
     g = make_gate(wl, log, state_dir)

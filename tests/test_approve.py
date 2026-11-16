@@ -24,7 +24,9 @@ def test_dryrun_default_answer_n():
 
 def test_dryrun_answer_from_env():
     for a in ("Y", "A", "N"):
-        r = run("chrome", "Page.navigate", "{}", BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER=a)
+        r = run("chrome", "Page.navigate", "{}", BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER=a,
+                BROWSER_HANDLER_APPROVE_DRYRUN_GUARDED="1", PYTEST_CURRENT_TEST="x",
+                BROWSER_HANDLER_TEST_CHALLENGE="ok", BROWSER_HANDLER_STATE_DIR=os.devnull + "-unused")
         assert r.stdout == a + "\n"
 
 
@@ -394,7 +396,8 @@ def test_main_uses_dialog_with_give_up(monkeypatch, capsys):
     seen = []
     monkeypatch.delenv("BROWSER_HANDLER_APPROVE_DRYRUN", raising=False)
     monkeypatch.setenv("BROWSER_HANDLER_APPROVE_TIMEOUT", "30")
-    monkeypatch.setattr(dialog, "ask", lambda h, b, s, **kw: seen.append((h, b, s, kw)) or "A")
+    monkeypatch.setattr(dialog, "ask_guarded", lambda h, b, s, **kw: seen.append((h, b, s, kw)) or ("A", True))
+    monkeypatch.setattr(approve.security, "confirm", lambda *a, **kw: "ok")
     assert approve.main(["chrome", "Page.navigate", '{"url":"https://example.com"}']) == 0
     assert capsys.readouterr().out == "A\n"
     h, b, s, kw = seen[0]
@@ -410,9 +413,9 @@ def test_main_dialog_error_or_garbage_is_n(monkeypatch, capsys):
     def boom(*a, **kw):
         raise RuntimeError("x")
 
-    monkeypatch.setattr(dialog, "ask", boom)
+    monkeypatch.setattr(dialog, "ask_guarded", boom)
     assert approve.main(["chrome", "Page.navigate", "{}"]) == 0
-    monkeypatch.setattr(dialog, "ask", lambda *a, **kw: "maybe")
+    monkeypatch.setattr(dialog, "ask_guarded", lambda *a, **kw: ("maybe", True))
     assert approve.main(["chrome", "Page.navigate", "{}"]) == 0
     assert capsys.readouterr().out == "N\nN\n"
 
@@ -535,3 +538,284 @@ def test_approver_three_and_four_arguments():
     assert "on any site" in three and "Site:" not in three
     assert "Site: https://example.com" in four and "on example.com only" in four
     assert "A — For 5 days on example.com" in four
+
+
+# --- Guard, challenge, security log (TASK-002-D) ---
+
+import json  # noqa: E402
+import sys  # noqa: E402
+
+from conftest import WIN, write_fake  # noqa: E402
+from browser_handler import security  # noqa: E402
+from browser_handler.osl import guard_sources, inputguard, notify  # noqa: E402
+
+
+def linux_guard(src):
+    return inputguard.Guard(platform="linux", env={"DISPLAY": ":0"}, backend="tkinter", source=src)
+
+
+def hw_click():
+    return inputguard.Event("click", "linux", device="Logitech mouse")
+
+
+def hw_key():
+    return inputguard.Event("key", "linux", device="AT keyboard")
+
+
+def fake_xtest(kind):
+    return inputguard.Event(kind, "linux", device="Virtual core XTEST pointer")
+
+
+def test_tk_guard_real_click_passes():
+    src = guard_sources.Source()
+    src.platform = "linux"
+    src.record(hw_click())
+    tk = FakeTk(("button", "Y — this time"))
+    assert dialog.tk("h", "b", 25, tkmod=tk, guard=linux_guard(src)) == "Y"
+
+
+def test_tk_guard_click_without_mouse_event_is_injected():
+    src = guard_sources.Source()
+    src.platform = "linux"
+    tk = FakeTk(("button", "A — always"))
+    assert dialog.tk("h", "b", 25, tkmod=tk, guard=linux_guard(src)) == "injected"
+
+
+def test_tk_guard_xtest_click_is_injected():
+    src = guard_sources.Source()
+    src.platform = "linux"
+    src.record(fake_xtest("click"))
+    tk = FakeTk(("button", "Y — this time"))
+    assert dialog.tk("h", "b", 25, tkmod=tk, guard=linux_guard(src)) == "injected"
+
+
+@pytest.mark.parametrize("key,ev,expect", [
+    ("y", hw_key(), "Y"), ("a", hw_key(), "A"), ("y", fake_xtest("key"), "injected"), ("a", None, "injected"),
+])
+def test_tk_guard_keys(key, ev, expect):
+    src = guard_sources.Source()
+    src.platform = "linux"
+    if ev:
+        src.record(ev)
+    tk = FakeTk(("key", key))
+    assert dialog.tk("h", "b", 25, tkmod=tk, guard=linux_guard(src)) == expect
+
+
+def test_tk_guard_never_blocks_n():
+    src = guard_sources.Source()
+    src.platform = "linux"
+    for action in (("button", "N — deny"), ("key", "n"), ("escape",)):
+        assert dialog.tk("h", "b", 25, tkmod=FakeTk(action), guard=linux_guard(src)) == "N"
+
+
+def test_tk_starts_and_stops_the_source():
+    calls = []
+
+    class Src(guard_sources.Source):
+        platform = "linux"
+
+        def start(self):
+            calls.append("start")
+
+        def stop(self):
+            calls.append("stop")
+
+    dialog.tk("h", "b", 25, tkmod=FakeTk(("escape",)), guard=linux_guard(Src()))
+    assert calls == ["start", "stop"]
+
+
+def which_zenity(name):
+    return "/bin/zenity" if name == "zenity" else None
+
+
+def test_ask_guarded_linux_prefers_tk_when_guard_works():
+    src = guard_sources.Source()
+    src.platform = "linux"
+    src.record(hw_click())
+    run = FakeRun((0, ""))
+    got = dialog.ask_guarded("h", "b", 25, platform="linux", which=which_zenity, run=run, tkmod=FakeTk(("button", "Y — this time")),
+                             make_guard=lambda backend: linux_guard(src))
+    assert got == ("Y", True)
+    assert run.calls == []
+
+
+def test_ask_guarded_linux_without_guard_uses_zenity_unguarded():
+    run = FakeRun((0, ""))
+    got = dialog.ask_guarded("h", "b", 25, platform="linux", which=which_zenity, run=run, tkmod=FakeTk(("escape",)),
+                             make_guard=lambda backend: None)
+    assert got == ("Y", False)
+
+
+def test_ask_guarded_windows_uses_guarded_tk():
+    src = guard_sources.Source()
+    src.platform = "linux"
+    got = dialog.ask_guarded("h", "b", 25, platform="win32", tkmod=FakeTk(("button", "Y — this time")),
+                             make_guard=lambda backend: linux_guard(src))
+    assert got == ("injected", True)
+
+
+def test_ask_guarded_macos_reads_the_subprocess_marker():
+    assert dialog.ask_guarded("h", "b", 25, platform="darwin", run=FakeRun((0, "Y guarded\n")), sound=False) == ("Y", True)
+    assert dialog.ask_guarded("h", "b", 25, platform="darwin", run=FakeRun((0, "A\n")), sound=False) == ("A", False)
+    assert dialog.ask_guarded("h", "b", 25, platform="darwin", run=FakeRun((0, "injected\n")), sound=False)[0] == "injected"
+
+
+def test_ask_still_returns_a_letter_for_injected():
+    assert dialog.ask("h", "b", 25, platform="darwin", run=FakeRun((0, "injected\n")), sound=False) == "N"
+
+
+def test_make_guard_none_when_unavailable():
+    assert dialog.make_guard("tkinter", platform="linux", env={"WAYLAND_DISPLAY": "w"}) is None
+
+
+# notify
+
+class Rec:
+    def __init__(self, exc=None):
+        self.calls, self.exc = [], exc
+
+    def __call__(self, cmd, **kw):
+        self.calls.append(cmd)
+        if self.exc:
+            raise self.exc
+        return sp.CompletedProcess(cmd, 0, "", "")
+
+
+@pytest.mark.parametrize("platform,first", [("darwin", "osascript"), ("linux", "notify-send"), ("win32", "powershell")])
+def test_notify_uses_the_system_tool(platform, first):
+    r = Rec()
+    notify.notify("Title", "Body \"x\"", platform=platform, run=r)
+    assert r.calls[0][0] == first
+    assert any("Body" in str(a) for a in r.calls[0])
+
+
+@pytest.mark.parametrize("exc", [OSError("no tool"), sp.TimeoutExpired("x", 1), RuntimeError("boom")])
+def test_notify_never_raises(exc):
+    notify.notify("T", "B", platform="linux", run=Rec(exc))
+
+
+# security helpers
+
+@pytest.fixture
+def sec_env(tmp_path, monkeypatch):
+    monkeypatch.setenv("BROWSER_HANDLER_STATE_DIR", str(tmp_path))
+    return tmp_path
+
+
+def test_report_injected_writes_event_notice_and_notifies(sec_env):
+    sent = []
+    security.report("injected", "Y on Page.navigate", env=os.environ, notifier=lambda t, m: sent.append((t, m)))
+    ev = [json.loads(l) for l in (sec_env / "security-events.jsonl").read_text().splitlines()]
+    assert ev[0]["kind"] == "injected" and ev[0]["detail"] == "Y on Page.navigate" and ev[0]["ts"]
+    notice = json.loads((sec_env / "notice").read_text())
+    assert notice["kind"] == "injected" and len(notice["code"]) == 3 and notice["code"].isdigit() and notice["ts"]
+    assert len(sent) == 1
+
+
+def test_report_wrong_only_logs(sec_env):
+    sent = []
+    security.report("wrong", "A on Page.navigate", notifier=lambda t, m: sent.append(1))
+    assert (sec_env / "security-events.jsonl").exists()
+    assert not (sec_env / "notice").exists() and not sent
+
+
+def test_notice_text_contains_the_code(sec_env):
+    security.report("injected", "d", notifier=lambda *a: None)
+    code = json.loads((sec_env / "notice").read_text())["code"]
+    assert code in security.notice_text()
+    assert security.notice_text() != ""
+
+
+def test_no_notice_no_text(sec_env):
+    assert security.notice_text() is None
+
+
+def test_test_hook_needs_pytest_marker():
+    env = {"BROWSER_HANDLER_TEST_CHALLENGE": "ok"}
+    assert security.test_hook(env) is None
+    env["PYTEST_CURRENT_TEST"] = "x"
+    assert security.test_hook(env) == "ok"
+    env["BROWSER_HANDLER_TEST_CHALLENGE"] = "nonsense"
+    assert security.test_hook(env) is None
+
+
+def test_confirm_uses_hook_and_clears_notice_on_ok(sec_env):
+    env = {"PYTEST_CURRENT_TEST": "x", "BROWSER_HANDLER_TEST_CHALLENGE": "ok",
+           "BROWSER_HANDLER_STATE_DIR": str(sec_env)}
+    (sec_env / "notice").write_text("{}")
+    assert security.confirm("What", "Detail", env=env) == "ok"
+    assert not (sec_env / "notice").exists()
+
+
+def test_confirm_failures_are_reported(sec_env):
+    env = {"PYTEST_CURRENT_TEST": "x", "BROWSER_HANDLER_TEST_CHALLENGE": "injected",
+           "BROWSER_HANDLER_STATE_DIR": str(sec_env)}
+    assert security.confirm("What", "Detail", env=env, notifier=lambda *a: None) == "injected"
+    assert json.loads((sec_env / "notice").read_text())["kind"] == "injected"
+    env["BROWSER_HANDLER_TEST_CHALLENGE"] = "cancel"
+    (sec_env / "notice").unlink()
+    assert security.confirm("What", "Detail", env=env) == "cancel"
+    assert not (sec_env / "notice").exists()
+
+
+def test_confirm_passes_the_pending_notice_to_the_challenge(sec_env, monkeypatch):
+    security.report("injected", "d", notifier=lambda *a: None)
+    seen = {}
+    monkeypatch.setattr(security.challenge, "ask", lambda h, d, s, **kw: seen.update(kw) or "cancel")
+    monkeypatch.setattr(security, "_challenge_guard", lambda: None)
+    security.confirm("What", "Detail", env={"BROWSER_HANDLER_STATE_DIR": str(sec_env)})
+    assert security.notice_text() in seen["notice"]
+
+
+# approver end to end (dry run: no dialog; the challenge comes from the test hook)
+
+def sec_run(tmp_path, answer, challenge=None, guarded=False, **extra):
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    if not (bindir / "marker").exists():
+        (bindir / "marker").write_text("")
+        code = "import os, sys\nopen(os.environ['NOTIFY_LOG'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        for tool in ("osascript", "notify-send", "powershell"):
+            write_fake(bindir, tool, code)
+    env = {"BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state"), "BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER": answer,
+           "PATH": str(bindir) + os.pathsep + os.environ["PATH"], "NOTIFY_LOG": str(tmp_path / "notify.log"),
+           "PYTEST_CURRENT_TEST": "x"}
+    if challenge:
+        env["BROWSER_HANDLER_TEST_CHALLENGE"] = challenge
+    if guarded:
+        env["BROWSER_HANDLER_APPROVE_DRYRUN_GUARDED"] = "1"
+    env.update(extra)
+    return run("chrome", "Page.navigate", "{}", **env)
+
+
+@pytest.mark.parametrize("answer,challenge,guarded,out", [
+    ("A", "ok", True, "A"), ("A", "wrong", True, "N wrong"), ("A", "injected", True, "N injected"),
+    ("A", "cancel", True, "N"), ("A", "timeout", True, "N"), ("A", None, True, "N"),
+    ("Y", None, True, "Y"),                               # guard works: Y needs no challenge
+    ("Y", "ok", False, "Y"), ("Y", "wrong", False, "N wrong"), ("Y", None, False, "N"),  # no guard: Y needs it
+    ("N", "wrong", False, "N"), ("N", None, True, "N"),
+    ("injected", None, True, "N injected"),               # the guard rejected the click in the dialog
+])
+def test_approver_guard_and_challenge_matrix(tmp_path, answer, challenge, guarded, out):
+    assert sec_run(tmp_path, answer, challenge, guarded).stdout == out + "\n"
+
+
+def test_approver_injected_leaves_log_notice_and_notification(tmp_path):
+    sec_run(tmp_path, "injected", guarded=True)
+    state = tmp_path / "state"
+    assert json.loads((state / "security-events.jsonl").read_text().splitlines()[0])["kind"] == "injected"
+    assert json.loads((state / "notice").read_text())["kind"] == "injected"
+    assert (tmp_path / "notify.log").exists()
+
+
+def test_approver_failed_challenge_on_a_is_logged(tmp_path):
+    sec_run(tmp_path, "A", "wrong", guarded=True)
+    assert json.loads((tmp_path / "state" / "security-events.jsonl").read_text().splitlines()[0])["kind"] == "wrong"
+
+
+def test_approver_ok_challenge_clears_notice(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "notice").write_text(json.dumps({"ts": "t", "kind": "injected", "code": "123"}))
+    assert sec_run(tmp_path, "A", "ok", guarded=True).stdout == "A\n"
+    assert not (state / "notice").exists()

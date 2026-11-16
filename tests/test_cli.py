@@ -110,6 +110,9 @@ class Env:
             "FAKE_NPX_LOG": str(self.npx_log),
             # No identifiable agent except the fake one (doesn't walk up to the real claude)
             "BROWSER_HANDLER_TEST_AGENT": "",
+            # Challenge result hook (honoured only under pytest): resume / whitelist add never open a window
+            "PYTEST_CURRENT_TEST": "test_cli",
+            "BROWSER_HANDLER_TEST_CHALLENGE": "ok",
         }
         self.base = free_base()
         self.env["BROWSER_HANDLER_PORT_BASE"] = str(self.base)
@@ -259,6 +262,46 @@ def test_pause_resume(cli):
     assert not (cli.state / "paused").exists()
     assert "PAUSADO" not in cli.run("status").stdout
     assert json.loads(cli.run("status", "--json").stdout)["paused"] is False
+
+
+@pytest.mark.parametrize("result", ["wrong", "cancel", "timeout", "injected"])
+def test_resume_without_ok_challenge_changes_nothing(cli, result):
+    cli.run("pause", check=True)
+    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = result
+    r = cli.run("resume")
+    assert r.returncode == 1
+    assert "challenge" in r.stderr
+    assert (cli.state / "paused").exists()
+
+
+def test_resume_when_not_paused_needs_no_challenge(cli):
+    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = "cancel"
+    assert cli.run("resume").returncode == 0
+
+
+@pytest.mark.parametrize("result", ["wrong", "cancel", "timeout", "injected"])
+def test_whitelist_add_without_ok_challenge_changes_nothing(cli, result):
+    cli.run("whitelist", check=True)
+    before = (cli.state / "whitelist").read_text()
+    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = result
+    r = cli.run("whitelist", "add", "Page.navigate")
+    assert r.returncode == 1
+    assert "challenge" in r.stderr
+    assert (cli.state / "whitelist").read_text() == before
+
+
+def test_whitelist_rm_and_list_need_no_challenge(cli):
+    cli.run("whitelist", "add", "Page.navigate", check=True)
+    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = "cancel"
+    cli.run("whitelist", "list", check=True)
+    cli.run("whitelist", "rm", "Page.navigate", check=True)
+
+
+def test_ok_challenge_clears_pending_notice(cli):
+    (cli.state / "notice").write_text(json.dumps({"ts": "x", "kind": "injected", "code": "123"}))
+    cli.run("pause", check=True)
+    cli.run("resume", check=True)
+    assert not (cli.state / "notice").exists()
 
 
 def test_whitelist(cli):
