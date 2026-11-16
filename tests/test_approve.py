@@ -510,3 +510,28 @@ def test_tk_shows_a_live_countdown():
 def test_applescript_fallback_states_the_timeout():
     s = dialog.applescript("Open x", 115, TWO)
     assert "No answer in 2 min = denied" in s and '{"N — Deny", "Y — Only this time"}' in s
+
+
+def test_site_scoped_text_and_label():
+    body = approve.describe("chrome", "Runtime.evaluate", '{"expression":"1"}', "https://example.com")[1]
+    assert "Site: https://example.com" in body
+    assert '"A" keeps this approved for 5 days, on example.com only.' in body
+    assert approve.buttons_for("Runtime.evaluate", "https://example.com")[2] == "A — For 5 days on example.com"
+    assert approve.buttons_for("DOM.getSomething", "https://a.io:8443")[2] == "A — Until removed on a.io:8443"
+    assert approve.buttons_for("Browser.grantPermissions", "https://a.io") == ("N — Deny", "Y — Only this time")
+    never = approve.describe("chrome", "Browser.grantPermissions", "{}", "https://a.io")[1]
+    assert "never remembered" in never and "only" not in never.split("Technical")[0].split("Asked")[1]
+
+
+def test_unscoped_keeps_any_site():
+    body = approve.describe("chrome", "Runtime.evaluate", "{}")[1]
+    assert "on any site." in body and "Site:" not in body
+    assert approve.buttons_for("Runtime.evaluate")[2] == "A — For 5 days"
+
+
+def test_approver_three_and_four_arguments():
+    three = run("chrome", "Runtime.evaluate", "{}").stderr
+    four = run("chrome", "Runtime.evaluate", "{}", "https://example.com").stderr
+    assert "on any site" in three and "Site:" not in three
+    assert "Site: https://example.com" in four and "on example.com only" in four
+    assert "A — For 5 days on example.com" in four

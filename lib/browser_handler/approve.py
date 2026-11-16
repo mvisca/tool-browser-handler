@@ -1,6 +1,6 @@
 """Approval of a CDP command by the human: plain-language text (what the assistant wants, what it means, how much
 control it gets, how long an "always" lasts) and the N/Y/A dialog of the OS (osl.dialog). Usage:
-  browser-handler-approve <instance> <method> <params-summary>
+  browser-handler-approve <instance> <method> <params-summary> [<site>]
 Prints a letter on stdout and exits 0: N (deny), Y (this time), A (always). On any error: N.
 Commands without a specific explanation are recorded in uncovered.md (see browser_handler.uncovered).
 Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earlier, minimum 5),
@@ -10,6 +10,7 @@ Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earli
 import json
 import os
 import sys
+from urllib.parse import urlsplit
 
 from browser_handler import catalog, gate, uncovered
 from browser_handler.osl import dialog
@@ -105,13 +106,15 @@ def dynamic_text(method, g):
     return "change how downloads are handled", "Files can be saved to your computer without asking."
 
 
-def details(method, p, raw, specific):
+def details(method, p, raw, specific, site=None):
     """Meaningful parameters in plain words (never raw JSON for the known ones)."""
     if p is None:
         return [f"Details: {raw[:120]}"]
     g = p.get
     out = []
-    if g("origin"):
+    if site:
+        out.append(f"Site: {site}")
+    elif g("origin"):
         out.append(f"Site: {g('origin')}")
     elif method == "Browser.grantPermissions":
         out.append("Site: all sites")
@@ -132,27 +135,34 @@ def details(method, p, raw, specific):
     return out
 
 
-def duration(method):
+def site_name(site):
+    """Host (and port) of a site origin, for the dialog text."""
+    return urlsplit(site).netloc or site
+
+
+def duration(method, site=None):
     """(how long "always" lasts, sentence about it); the first is None when "always" is not offered."""
     ttl = gate.method_ttl(method)
     if ttl == 0:
         return None, "Asked every time — this is never remembered."
+    where = f"on {site_name(site)} only" if site else "on any site"
     if ttl is None:
-        return "until removed", "\"A\" keeps this approved until you remove it, on any site."
+        return "until removed", f"\"A\" keeps this approved until you remove it, {where}."
     days = f"{ttl // DAY} day" + ("s" if ttl // DAY != 1 else "")
-    return days, f"\"A\" keeps this approved for {days}, on any site."
+    return days, f"\"A\" keeps this approved for {days}, {where}."
 
 
-def buttons_for(method):
+def buttons_for(method, site=None):
     """Dialog labels: N, Y and (when it can be remembered) A with its real duration."""
     days, _ = duration(method)
+    on = f" on {site_name(site)}" if site else ""
     labels = ("N — Deny", "Y — Only this time")
     if not days:
         return labels
-    return labels + (f"A — {days.capitalize()}" if days == "until removed" else f"A — For {days}",)
+    return labels + (f"A — {days.capitalize()}{on}" if days == "until removed" else f"A — For {days}{on}",)
 
 
-def explain(inst, method, raw=""):
+def explain(inst, method, raw="", site=None):
     """Everything about a request: headline, body, and whether it had a specific explanation."""
     try:
         p = json.loads(raw) if raw else {}
@@ -170,16 +180,16 @@ def explain(inst, method, raw=""):
         action, effect, level, recognized = catalog.generic(method)
         specific = False
     control = f"Control granted:  {catalog.MARKS[level]} {level}" + ("" if recognized else " (unrecognized)")
-    _, always = duration(method)
-    lines = [effect, "", control, f"Browser: {inst}", *details(method, p, raw, specific), "", always,
+    _, always = duration(method, site)
+    lines = [effect, "", control, f"Browser: {inst}", *details(method, p, raw, specific, site), "", always,
              f"Technical: {method}"]
     return {"head": f"The assistant wants to {action}", "body": "\n".join(lines), "specific": specific,
             "recognized": recognized, "level": level, "action": action}
 
 
-def describe(inst, method, raw=""):
+def describe(inst, method, raw="", site=None):
     """(headline, body) of the dialog. The summary arrives as truncated JSON."""
-    e = explain(inst, method, raw)
+    e = explain(inst, method, raw, site)
     return e["head"], e["body"]
 
 
@@ -190,9 +200,9 @@ def give_up_seconds(env=None):
     return max(t - 5, 5)
 
 
-def plain_text(inst, method, raw=""):
+def plain_text(inst, method, raw="", site=None):
     try:
-        head, body = describe(inst, method, raw)
+        head, body = describe(inst, method, raw, site)
         return f"{head}\n{body}"
     except Exception:
         return f"{inst}\n\n{method}\n{raw}"
@@ -212,13 +222,14 @@ def _answer(argv):
     if len(argv) < 2:
         return "N"
     inst, method, raw = argv[0], argv[1], argv[2] if len(argv) > 2 else ""
-    plain = plain_text(inst, method, raw)
+    site = argv[3] if len(argv) > 3 and argv[3] else None
+    plain = plain_text(inst, method, raw, site)
     give_up = give_up_seconds()
     try:
-        e = explain(inst, method, raw)
+        e = explain(inst, method, raw, site)
         if not e["specific"]:
             uncovered.record(method, inst, raw, e["action"], e["level"], e["recognized"])
-        buttons = buttons_for(method)
+        buttons = buttons_for(method, site)
     except Exception:
         buttons = None
     if os.environ.get("BROWSER_HANDLER_APPROVE_DRYRUN") == "1":
