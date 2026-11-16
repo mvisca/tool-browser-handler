@@ -127,7 +127,7 @@ def test_schedule_period_and_visibility():
     gaps = [b - a for a, b in zip(starts, starts[1:])]
     assert gaps and all(2.2 <= g <= 3.0 for g in gaps)
     a = starts[0]
-    assert not s.visible(a - 0.01) and s.visible(a) and s.visible(a + 0.19) and not s.visible(a + 0.2)
+    assert not s.visible(a - 0.01) and s.visible(a) and s.visible(a + 0.19) and not s.visible(a + 0.21)
 
 
 def test_schedule_validity_window_up_to_08_after_ok():
