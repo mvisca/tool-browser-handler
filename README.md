@@ -12,7 +12,7 @@ automatic cleanup.
 - Deterministic pause: while paused, the proxy rejects every command.
 - One ephemeral instance per agent session, with a single MCP server.
 - Optional named profiles, each with its own fixed port.
-- `doctor`: read-only diagnostics when a tool fails.
+- `doctor`: diagnostics when a tool fails; `doctor --fix` applies the safe repairs.
 - macOS, Linux and Windows: same commands and output.
 - Tray icon (menu bar on macOS): instances, pause, pending approvals and any
   other debugging port on the machine.
@@ -104,7 +104,7 @@ browser-handler clean [name]                      # deletes that profile, or all
 browser-handler ports [list|add I P|rm I]         # port registry
 browser-handler sessions                          # registered Claude Code sessions
 browser-handler mcp [on|off] [dir] [--instance N] # browser MCP in a project
-browser-handler doctor [--instance N]             # read-only diagnostics (OK/FAIL/WARN)
+browser-handler doctor [--instance N] [--fix]      # diagnostics (OK/FAIL/WARN); --fix repairs
 browser-handler --help                            # full help
 ```
 
@@ -123,8 +123,8 @@ debugging port exposed outside loopback).
 
 ### doctor
 
-`browser-handler doctor [--instance N]` checks an instance and changes
-nothing: it does not start, stop or delete. It reads the state, the proxy,
+`browser-handler doctor [--instance N]` checks an instance and, without
+`--fix`, changes nothing: it does not start, stop or delete. It reads the state, the proxy,
 the action log, `~/.claude.json` and the cwd's `.mcp.json`; it does not run
 `claude`.
 
@@ -136,6 +136,15 @@ the action log, `~/.claude.json` and the cwd's `.mcp.json`; it does not run
   cwd and icon running.
 - `OK` fine · `FAIL … → <action>` what to do · `WARN` informational.
 - Exits with 1 if there is any `FAIL`; otherwise, with 0.
+
+`browser-handler doctor --fix` runs the checks, applies the safe, reversible
+repairs, and checks again. One line per repair: `FIXED`, `SKIP` (with the
+reason) or `FAIL`; exit 0 when no `FAIL` remains. Repairs: close orphan
+session instances (owner dead or not a Claude Code session) with no pending
+approvals and release their ports, delete stale logs, recreate the CLI and
+skill links, relaunch the icon (launchd / XDG autostart / HKCU Run). It never
+resumes a pause, edits the whitelist, removes port entries or cleans named
+profiles; those remain the user's. A second run does nothing.
 
 ## Instances and profiles
 
@@ -306,6 +315,10 @@ other browsers with a debugging port, if any; and Pause/Resume the model. The
 rest lives under More: Start (per browser), Default browser, Clean profiles
 (with confirmation and sizes), View actions, View log and Exit. The menu is
 built when it opens, so submenus open without delay.
+
+When the state cannot be read or `status --json` reports problems, a Repair
+item appears at the top of the menu: it runs `doctor --fix` and shows the
+result.
 
 ## MCP
 
