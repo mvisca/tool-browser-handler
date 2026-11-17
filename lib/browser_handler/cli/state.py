@@ -2,7 +2,7 @@
 import json
 import os
 
-from .. import security, watch
+from .. import logrotate, security, watch
 from ..gate import Whitelist, split_key
 from .common import METHOD_RE, die, load_config, matches, say
 
@@ -82,16 +82,15 @@ def actions(args):
     n = args[0] if args and args[0] else "20"
     if not (n.isascii() and n.isdigit()):
         die("usage: browser-handler actions [n]")
-    if not os.path.isfile(cfg.actions):
+    if not os.path.isfile(cfg.actions) and not logrotate.rotated_files(cfg.actions):
         say("no actions yet")
         return 0
-    with open(cfg.actions, errors="replace") as f:
-        lines = f.read().splitlines()
-    for line in lines[-int(n):] if int(n) > 0 else []:
+    for line in logrotate.read_tail(cfg.actions, int(n)):
         try:
             e = json.loads(line)
         except ValueError:
             continue
         if isinstance(e, dict):
-            print(e.get("ts", "?"), e.get("instance", "?"), e.get("decision", "?"), e.get("method", "?"))
+            count = f" x{e['count']}" if e.get("count", 1) != 1 else ""
+            print(e.get("ts", "?"), e.get("instance", "?"), e.get("decision", "?"), e.get("method", "?") + count)
     return 0

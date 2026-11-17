@@ -208,6 +208,7 @@ async def test_gate_whitelist(wl, log, state_dir, approver_log):
     g = make_gate(wl, log, state_dir)
     assert await g.check(1, "Browser.getVersion", {}) is None
     assert approver_calls(approver_log) == []
+    log.flush()
     assert [e["decision"] for e in log_lines(state_dir)] == ["whitelist"]
 
 
@@ -230,6 +231,7 @@ async def test_gate_a(wl, log, state_dir, approver_log, monkeypatch):
     assert wl.allows("Page.navigate")
     assert await g.check(1, "Page.navigate", {}) is None
     assert approver_calls(approver_log) == ["Page.navigate"]
+    log.flush()
     assert [e["decision"] for e in log_lines(state_dir)] == ["requested", "A", "whitelist"]
 
 
@@ -493,3 +495,61 @@ async def test_gate_concurrent_different_sites_ask_separately(wl, log, state_dir
     t2 = asyncio.create_task(g.check(2, "Page.navigate", {}, _site(B_SITE)))
     assert await t1 is None and await t2 is None
     assert approver_calls(approver_log) == ["Page.navigate"] * 2
+
+
+# --- action log: grouping and rotation ---
+
+def test_whitelisted_sin_params_y_agrupadas(wl, log, state_dir):
+    g = make_gate(wl, log, state_dir)
+
+    async def go():
+        for _ in range(3):
+            await g.check("c", "Browser.getVersion", {"secret": "x" * 500})
+        await g.check("c", "Page.navigate", {"url": "u"})
+    asyncio.run(go())
+    lines = log_lines(state_dir)
+    wl_lines = [l for l in lines if l["decision"] == "whitelist"]
+    assert sum(l["count"] for l in wl_lines) == 3
+    assert all("params" not in l for l in wl_lines)
+    assert "secret" not in (state_dir / "actions.jsonl").read_text().split("requested")[0]
+    # full lines for the human decision, after the counted calls
+    assert [l["decision"] for l in lines][-2:] == ["requested", "N"]
+    assert lines[-2]["params"] and lines[-1]["params"]
+
+
+def test_whitelisted_se_vuelcan_solas_tras_un_segundo(wl, log, state_dir, monkeypatch):
+    monkeypatch.setattr(ActionLog, "FLUSH_AFTER", 0.05)
+    g = make_gate(wl, log, state_dir)
+    asyncio.run(g.check("c", "Browser.getVersion", {}))
+    deadline = time.time() + 3
+    while not log_lines(state_dir) and time.time() < deadline:
+        time.sleep(0.05)
+    assert log_lines(state_dir)[0]["count"] == 1
+
+
+def test_whitelisted_otro_segundo_otra_linea(log, state_dir):
+    ticks = iter(["2026-01-01T00:00:00+00:00"] * 2 + ["2026-01-01T00:00:01+00:00"] * 2)
+    log._now = lambda: next(ticks)
+    for _ in range(2):
+        log.write_whitelisted("i", "c", "DOM.getDocument")
+    log.write_whitelisted("i", "c", "DOM.getDocument")
+    log.flush()
+    assert [(l["ts"][-14:-6], l["count"]) for l in log_lines(state_dir)] == [("00:00:00", 2), ("00:00:01", 1)]
+
+
+@pytest.mark.parametrize("decision", ["requested", "Y", "A", "N", "wrong", "injected", "paused"])
+def test_decisiones_humanas_conservan_params(log, state_dir, decision):
+    log.write_whitelisted("i", "c", "DOM.getDocument")
+    log.write("i", "c", "Page.navigate", {"url": "u"}, decision, 5)
+    lines = log_lines(state_dir)
+    assert lines[0]["decision"] == "whitelist"
+    assert json.loads(lines[1]["params"]) == {"url": "u"}
+
+
+def test_actionlog_rota_al_tope(state_dir):
+    log = ActionLog(state_dir / "actions.jsonl", max_bytes=300)
+    for i in range(20):
+        log.write("i", "c", "Page.navigate", {"i": i}, "N", 1)
+    arcs = list(state_dir.glob("actions.jsonl.*.gz"))
+    assert arcs
+    assert (state_dir / "actions.jsonl").stat().st_size < 600
