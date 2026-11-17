@@ -27,15 +27,6 @@ def _state(env=None):
     return paths.state_dir(env)
 
 
-def test_hook(env=None):
-    """Challenge result forced by tests; only read when running under pytest (never a production path)."""
-    env = os.environ if env is None else env
-    if "PYTEST_CURRENT_TEST" not in env:
-        return None
-    v = env.get("BROWSER_HANDLER_TEST_CHALLENGE")
-    return v if v in RESULTS else None
-
-
 def log_event(kind, detail, env=None):
     try:
         d = _state(env)
@@ -96,20 +87,21 @@ def _challenge_guard():
     return dialog.ClickGuard(g) if g is not None else None
 
 
+def run_challenge(headline, detail, secs, notice):
+    """Open the challenge window with its input guard (the single call tests replace)."""
+    guard = _challenge_guard()
+    if guard is not None:
+        guard.source.start()
+    try:
+        return challenge.ask(headline, detail, secs, guard=guard, notice=notice)
+    finally:
+        if guard is not None:
+            guard.source.stop()
+
+
 def confirm(headline, detail, secs=CHALLENGE_SECS, env=None, notifier=_notify.notify):
     """Run the confirmation challenge and return its result; failures are reported, an "ok" clears the notice."""
-    hook = test_hook(env)
-    if hook:
-        result = hook
-    else:
-        guard = _challenge_guard()
-        if guard is not None:
-            guard.source.start()
-        try:
-            result = challenge.ask(headline, detail, secs, guard=guard, notice=notice_text(env))
-        finally:
-            if guard is not None:
-                guard.source.stop()
+    result = run_challenge(headline, detail, secs, notice_text(env))
     if result == "ok":
         clear_notice(env)
     elif result in ("wrong", "injected"):

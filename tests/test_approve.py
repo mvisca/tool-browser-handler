@@ -1,18 +1,69 @@
+import contextlib
+import io
 import os
 import subprocess
+from types import SimpleNamespace
+from unittest import mock
 
 from conftest import REPO
 
 APPROVE = REPO / "bin" / "browser-handler-approve"
 
+OLD_SWITCHES = {
+    "PYTEST_CURRENT_TEST": "x",
+    "BROWSER_HANDLER_TEST_CHALLENGE": "ok",
+    "BROWSER_HANDLER_APPROVE_DRYRUN": "1",
+    "BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER": "A",
+    "BROWSER_HANDLER_APPROVE_DRYRUN_GUARDED": "1",
+}
 
-def run(*args, **env):
-    e = dict(os.environ)
-    e.pop("BROWSER_HANDLER_APPROVE_TIMEOUT", None)
-    e.pop("BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER", None)
-    e["BROWSER_HANDLER_APPROVE_DRYRUN"] = "1"
+
+def run(*args, answer="N", guarded=False, challenge="cancel", **env):
+    """Run approve.main in-process with the dialog and the challenge replaced; stderr is the AppleScript that
+    the dialog would show, so text assertions can read it."""
+    from browser_handler import approve
+    from browser_handler.osl import dialog
+
+    shown = []
+
+    def ask(head, body, secs, buttons=None):
+        shown.append(dialog.applescript(f"{head}\n{body}", secs, buttons))
+        return answer, guarded
+
+    e = {k: v for k, v in os.environ.items() if k != "BROWSER_HANDLER_APPROVE_TIMEOUT"}
     e.update(env)
-    return subprocess.run([str(APPROVE), *args], capture_output=True, text=True, env=e, timeout=10)
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, e, clear=True), mock.patch.object(approve, "ask_dialog", ask), \
+            mock.patch.object(approve.security, "run_challenge", lambda *a, **kw: challenge), \
+            contextlib.redirect_stdout(out):
+        rc = approve.main(list(args))
+    return SimpleNamespace(returncode=rc, stdout=out.getvalue(), stderr="\n".join(shown))
+
+
+def test_old_switches_change_nothing(tmp_path, monkeypatch):
+    """No environment variable changes the dialog result or the challenge in shipped code."""
+    from browser_handler import approve, security
+    from browser_handler.osl import challenge, dialog
+
+    for k, v in OLD_SWITCHES.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("BROWSER_HANDLER_STATE_DIR", str(tmp_path))
+    asked = []
+    monkeypatch.setattr(dialog, "ask_guarded", lambda *a, **kw: asked.append(1) or ("N", False))
+    assert approve.main(["chrome", "Page.navigate", "{}"]) == 0
+    assert asked  # the real dialog path was taken, not the dry run
+    monkeypatch.setattr(challenge, "ask", lambda *a, **kw: "cancel")
+    monkeypatch.setattr(security, "_challenge_guard", lambda: None)
+    assert security.confirm("h", "d", env=dict(OLD_SWITCHES, BROWSER_HANDLER_STATE_DIR=str(tmp_path))) == "cancel"
+    monkeypatch.setattr(dialog, "ask_guarded", lambda *a, **kw: ("A", True))
+    assert approve.main(["chrome", "Page.navigate", "{}"]) == 0
+
+
+def test_shipped_code_has_no_test_switch():
+    import re
+    pat = re.compile(r"TEST_CHALLENGE|APPROVE_DRYRUN|PYTEST_CURRENT_TEST")
+    for f in (REPO / "lib").rglob("*.py"):
+        assert not pat.search(f.read_text()), f
 
 
 def test_dryrun_default_answer_n():
@@ -24,14 +75,13 @@ def test_dryrun_default_answer_n():
 
 def test_dryrun_answer_from_env():
     for a in ("Y", "A", "N"):
-        r = run("chrome", "Page.navigate", "{}", BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER=a,
-                BROWSER_HANDLER_APPROVE_DRYRUN_GUARDED="1", PYTEST_CURRENT_TEST="x",
-                BROWSER_HANDLER_TEST_CHALLENGE="ok", BROWSER_HANDLER_STATE_DIR=os.devnull + "-unused")
+        r = run("chrome", "Page.navigate", "{}", answer=a, guarded=True, challenge="ok",
+                BROWSER_HANDLER_STATE_DIR=os.devnull + "-unused")
         assert r.stdout == a + "\n"
 
 
 def test_dryrun_invalid_answer_is_n():
-    r = run("chrome", "Page.navigate", "{}", BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER="X")
+    r = run("chrome", "Page.navigate", "{}", answer="X")
     assert r.stdout == "N\n"
 
 
@@ -104,12 +154,6 @@ def test_buttons_default_n_and_title():
 
 def test_no_args_prints_n():
     r = run()
-    assert r.returncode == 0
-    assert r.stdout == "N\n"
-
-
-def test_no_args_without_dryrun_prints_n():
-    r = run(BROWSER_HANDLER_APPROVE_DRYRUN="0")
     assert r.returncode == 0
     assert r.stdout == "N\n"
 
@@ -394,7 +438,6 @@ def test_ask_macos_native_timeout_is_n_without_second_dialog():
 
 def test_main_uses_dialog_with_give_up(monkeypatch, capsys):
     seen = []
-    monkeypatch.delenv("BROWSER_HANDLER_APPROVE_DRYRUN", raising=False)
     monkeypatch.setenv("BROWSER_HANDLER_APPROVE_TIMEOUT", "30")
     monkeypatch.setattr(dialog, "ask_guarded", lambda h, b, s, **kw: seen.append((h, b, s, kw)) or ("A", True))
     monkeypatch.setattr(approve.security, "confirm", lambda *a, **kw: "ok")
@@ -408,7 +451,6 @@ def test_main_uses_dialog_with_give_up(monkeypatch, capsys):
 
 
 def test_main_dialog_error_or_garbage_is_n(monkeypatch, capsys):
-    monkeypatch.delenv("BROWSER_HANDLER_APPROVE_DRYRUN", raising=False)
 
     def boom(*a, **kw):
         raise RuntimeError("x")
@@ -730,31 +772,24 @@ def test_no_notice_no_text(sec_env):
     assert security.notice_text() is None
 
 
-def test_test_hook_needs_pytest_marker():
-    env = {"BROWSER_HANDLER_TEST_CHALLENGE": "ok"}
-    assert security.test_hook(env) is None
-    env["PYTEST_CURRENT_TEST"] = "x"
-    assert security.test_hook(env) == "ok"
-    env["BROWSER_HANDLER_TEST_CHALLENGE"] = "nonsense"
-    assert security.test_hook(env) is None
+def fake_challenge(monkeypatch, result):
+    monkeypatch.setattr(security, "run_challenge", lambda *a, **kw: result)
 
 
-def test_confirm_uses_hook_and_clears_notice_on_ok(sec_env):
-    env = {"PYTEST_CURRENT_TEST": "x", "BROWSER_HANDLER_TEST_CHALLENGE": "ok",
-           "BROWSER_HANDLER_STATE_DIR": str(sec_env)}
+def test_confirm_clears_notice_on_ok(sec_env, monkeypatch):
+    fake_challenge(monkeypatch, "ok")
     (sec_env / "notice").write_text("{}")
-    assert security.confirm("What", "Detail", env=env) == "ok"
+    assert security.confirm("What", "Detail") == "ok"
     assert not (sec_env / "notice").exists()
 
 
-def test_confirm_failures_are_reported(sec_env):
-    env = {"PYTEST_CURRENT_TEST": "x", "BROWSER_HANDLER_TEST_CHALLENGE": "injected",
-           "BROWSER_HANDLER_STATE_DIR": str(sec_env)}
-    assert security.confirm("What", "Detail", env=env, notifier=lambda *a: None) == "injected"
+def test_confirm_failures_are_reported(sec_env, monkeypatch):
+    fake_challenge(monkeypatch, "injected")
+    assert security.confirm("What", "Detail", notifier=lambda *a: None) == "injected"
     assert json.loads((sec_env / "notice").read_text())["kind"] == "injected"
-    env["BROWSER_HANDLER_TEST_CHALLENGE"] = "cancel"
+    fake_challenge(monkeypatch, "cancel")
     (sec_env / "notice").unlink()
-    assert security.confirm("What", "Detail", env=env) == "cancel"
+    assert security.confirm("What", "Detail") == "cancel"
     assert not (sec_env / "notice").exists()
 
 
@@ -767,7 +802,7 @@ def test_confirm_passes_the_pending_notice_to_the_challenge(sec_env, monkeypatch
     assert security.notice_text() in seen["notice"]
 
 
-# approver end to end (dry run: no dialog; the challenge comes from the test hook)
+# approver end to end (dialog and challenge replaced in-process)
 
 def sec_run(tmp_path, answer, challenge=None, guarded=False, **extra):
     bindir = tmp_path / "bin"
@@ -777,15 +812,11 @@ def sec_run(tmp_path, answer, challenge=None, guarded=False, **extra):
         code = "import os, sys\nopen(os.environ['NOTIFY_LOG'], 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
         for tool in ("osascript", "notify-send", "powershell"):
             write_fake(bindir, tool, code)
-    env = {"BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state"), "BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER": answer,
-           "PATH": str(bindir) + os.pathsep + os.environ["PATH"], "NOTIFY_LOG": str(tmp_path / "notify.log"),
-           "PYTEST_CURRENT_TEST": "x"}
-    if challenge:
-        env["BROWSER_HANDLER_TEST_CHALLENGE"] = challenge
-    if guarded:
-        env["BROWSER_HANDLER_APPROVE_DRYRUN_GUARDED"] = "1"
+    env = {"BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state"),
+           "PATH": str(bindir) + os.pathsep + os.environ["PATH"], "NOTIFY_LOG": str(tmp_path / "notify.log")}
     env.update(extra)
-    return run("chrome", "Page.navigate", "{}", **env)
+    return run("chrome", "Page.navigate", "{}", answer=answer, guarded=guarded, challenge=challenge or "cancel",
+               **env)
 
 
 @pytest.mark.parametrize("answer,challenge,guarded,out", [

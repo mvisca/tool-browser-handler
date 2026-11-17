@@ -16,6 +16,7 @@ import pytest
 from conftest import REPO, TESTS, WIN, cli_argv, fake_argv, write_fake
 
 CLI = REPO / "bin" / "browser-handler"
+LAUNCHER = TESTS / "cli_launcher.py"
 
 # Fake agent: declares itself an agent (BROWSER_HANDLER_TEST_AGENT=<its pid>), runs mcp-serve and stays alive
 FAKE_AGENT = '''import os, subprocess, sys, time
@@ -110,9 +111,8 @@ class Env:
             "FAKE_NPX_LOG": str(self.npx_log),
             # No identifiable agent except the fake one (doesn't walk up to the real claude)
             "BROWSER_HANDLER_TEST_AGENT": "",
-            # Challenge result hook (honoured only under pytest): resume / whitelist add never open a window
-            "PYTEST_CURRENT_TEST": "test_cli",
-            "BROWSER_HANDLER_TEST_CHALLENGE": "ok",
+            # Read only by tests/cli_launcher.py: resume / whitelist add never open a window
+            "FAKE_CHALLENGE": "ok",
         }
         self.base = free_base()
         self.env["BROWSER_HANDLER_PORT_BASE"] = str(self.base)
@@ -123,8 +123,8 @@ class Env:
         self.seen_pids = set()
 
     def run(self, *args, check=False, input=None):
-        r = subprocess.run(cli_argv(*args), env=self.env, capture_output=True, text=True, timeout=60,
-                           input=input)
+        r = subprocess.run([sys.executable, str(LAUNCHER), *args], env=self.env, capture_output=True, text=True,
+                           timeout=60, input=input)
         self.note_pids()
         if check:
             assert r.returncode == 0, r.stdout + r.stderr
@@ -267,7 +267,7 @@ def test_pause_resume(cli):
 @pytest.mark.parametrize("result", ["wrong", "cancel", "timeout", "injected"])
 def test_resume_without_ok_challenge_changes_nothing(cli, result):
     cli.run("pause", check=True)
-    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = result
+    cli.env["FAKE_CHALLENGE"] = result
     r = cli.run("resume")
     assert r.returncode == 1
     assert "challenge" in r.stderr
@@ -275,7 +275,7 @@ def test_resume_without_ok_challenge_changes_nothing(cli, result):
 
 
 def test_resume_when_not_paused_needs_no_challenge(cli):
-    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = "cancel"
+    cli.env["FAKE_CHALLENGE"] = "cancel"
     assert cli.run("resume").returncode == 0
 
 
@@ -283,7 +283,7 @@ def test_resume_when_not_paused_needs_no_challenge(cli):
 def test_whitelist_add_without_ok_challenge_changes_nothing(cli, result):
     cli.run("whitelist", check=True)
     before = (cli.state / "whitelist").read_text()
-    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = result
+    cli.env["FAKE_CHALLENGE"] = result
     r = cli.run("whitelist", "add", "Page.navigate")
     assert r.returncode == 1
     assert "challenge" in r.stderr
@@ -292,7 +292,7 @@ def test_whitelist_add_without_ok_challenge_changes_nothing(cli, result):
 
 def test_whitelist_rm_and_list_need_no_challenge(cli):
     cli.run("whitelist", "add", "Page.navigate", check=True)
-    cli.env["BROWSER_HANDLER_TEST_CHALLENGE"] = "cancel"
+    cli.env["FAKE_CHALLENGE"] = "cancel"
     cli.run("whitelist", "list", check=True)
     cli.run("whitelist", "rm", "Page.navigate", check=True)
 
