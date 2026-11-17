@@ -1,26 +1,34 @@
 #!/usr/bin/env python3
 # CLI launcher (browser_handler.cli): works through a symlink (~/.local/bin/browser-handler) and from any
-# cwd. Under the system python3 it re-executes itself with the repo's .venv python when it exists.
+# cwd. Under the system python3 it re-executes itself with a venv python: the repo's .venv first, then the
+# plugin runtime venv (<data dir>/runtime/venv).
 import os
 import sys
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-VENV = os.path.join(REPO, ".venv")
-VENV_PY = os.path.join(VENV, "Scripts", "python.exe") if os.name == "nt" else os.path.join(VENV, "bin", "python")
-if (os.path.exists(VENV_PY) and os.path.realpath(sys.prefix) != os.path.realpath(VENV)
+sys.path.insert(0, os.path.join(REPO, "lib"))
+from browser_handler.osl import paths  # noqa: E402  (stdlib only)
+
+
+def _py(venv):
+    return os.path.join(venv, "Scripts", "python.exe") if os.name == "nt" else os.path.join(venv, "bin", "python")
+
+
+VENV = next((v for v in (os.path.join(REPO, ".venv"), os.path.join(paths.runtime_dir(), "venv"))
+             if os.path.exists(_py(v))), None)
+if (VENV and os.path.realpath(sys.prefix) != os.path.realpath(VENV)
         and not os.environ.get("BROWSER_HANDLER_PY_REEXEC")):
     os.environ["BROWSER_HANDLER_PY_REEXEC"] = "1"
-    argv = [VENV_PY, os.path.realpath(__file__), *sys.argv[1:]]
+    argv = [_py(VENV), os.path.realpath(__file__), *sys.argv[1:]]
     if os.name == "nt":
         # On Windows execv does not keep the process: run a child and pass its exit code
         import subprocess
         sys.exit(subprocess.call(argv))
     try:
-        os.execv(VENV_PY, argv)
+        os.execv(_py(VENV), argv)
     except OSError:
         pass
 os.environ.pop("BROWSER_HANDLER_PY_REEXEC", None)
-sys.path.insert(0, os.path.join(REPO, "lib"))
 
 from browser_handler.cli.__main__ import main  # noqa: E402
 
