@@ -104,6 +104,10 @@ if objc is not None:
             self.worker.start()   # polls every POLL s off the main thread; never run a subprocess here
             return self
 
+        def tick_(self, _):
+            # no read here: ask the worker, which runs the watcher on each status it reads
+            self.worker.refresh()
+
         @objc.python_method
         def state_changed(self):
             self.performSelectorOnMainThread_withObject_waitUntilDone_("redraw:", None, False)
@@ -120,7 +124,7 @@ if objc is not None:
                 if text:
                     notify(text)
                 self.busy = False
-                self.worker.refresh()
+                self.performSelectorOnMainThread_withObject_waitUntilDone_("tick:", None, False)
                 self.performSelectorOnMainThread_withObject_waitUntilDone_("redraw:", None, False)
 
             threading.Thread(target=work, daemon=True).start()
