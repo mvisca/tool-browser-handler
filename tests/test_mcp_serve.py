@@ -8,7 +8,7 @@ import time
 import psutil
 import pytest
 
-from conftest import REPO, fake_argv, write_fake
+from conftest import REPO, fake_argv, kill_pid, write_fake
 from test_cli import FAKE_AGENT, Env
 
 CLI = REPO / "bin" / "browser-handler"
@@ -71,7 +71,7 @@ def test_version_sobreescribible(cli):
 def test_sesion_instancia_propia(cli):
     p, rc, err = cli.agent()
     assert rc == 0, err
-    name = f"chrome.s{p.pid}"
+    name = f"chrome.s{p.agent_pid}"
     calls = cli.npx_calls()
     assert len(calls) == 1
     port = int(calls[0].rsplit(":", 1)[1])
@@ -88,8 +88,8 @@ def test_dos_sesiones_instancias_distintas(cli):
     assert rc == 0, err
     b, rc, err = cli.agent()
     assert rc == 0, err
-    ia = cli.wait_instance(f"chrome.s{a.pid}")
-    ib = cli.wait_instance(f"chrome.s{b.pid}")
+    ia = cli.wait_instance(f"chrome.s{a.agent_pid}")
+    ib = cli.wait_instance(f"chrome.s{b.agent_pid}")
     assert ia and ib and ia["port"] != ib["port"]
     assert [int(c.rsplit(":", 1)[1]) for c in cli.npx_calls()] == [ia["port"], ib["port"]]
 
@@ -100,12 +100,12 @@ def test_sesion_sin_puertos(cli):
     p, rc, err = cli.agent()
     assert rc != 0
     used = " ".join(f"chrome.p{i}:{cli.base + 3 + i}" for i in range(7))
-    msg = (f"browser-handler: no ports left for session {p.pid} ({cli.base + 3}-{cli.base + 9} "
+    msg = (f"browser-handler: no ports left for session {p.agent_pid} ({cli.base + 3}-{cli.base + 9} "
            f"in use: {used}); close sessions or free one with browser-handler ports rm")
     assert msg in err
-    assert msg in (cli.state / f"chrome.s{p.pid}.mcp-serve.log").read_text()
+    assert msg in (cli.state / f"chrome.s{p.agent_pid}.mcp-serve.log").read_text()
     assert cli.npx_calls() == []
-    assert f"chrome.s{p.pid}" not in cli.port_entries()
+    assert f"chrome.s{p.agent_pid}" not in cli.port_entries()
 
 
 def test_sesion_con_instance_explicita(cli):
@@ -114,7 +114,7 @@ def test_sesion_con_instance_explicita(cli):
     assert rc == 0, err
     assert cli.npx_calls() == [url(cli.base + 4)]
     assert cli.wait_instance("chrome.admin") is not None
-    assert f"chrome.s{p.pid}" not in cli.port_entries()
+    assert f"chrome.s{p.agent_pid}" not in cli.port_entries()
 
 
 def test_instancia_con_perfil(cli):
@@ -157,7 +157,8 @@ def test_instancia_invalida(cli):
 
 
 def test_sin_npx(cli):
-    (cli.home.parent / "bin" / "npx").unlink()
+    for ext in ("", ".cmd", ".py"):  # write_fake leaves npx.py + npx.cmd on Windows
+        (cli.home.parent / "bin" / f"npx{ext}").unlink(missing_ok=True)
     # The system dirs of PATH may have a real npx (/usr/bin/npx on Linux): leave out any dir that has one,
     # keeping a python3 for the launcher's shebang (it lives next to npx there)
     py = cli.tmp / "py"
@@ -211,6 +212,7 @@ def test_agente_hijo_comparte_la_instancia_del_raiz(cli):
         'str(os.getpid())', 'os.environ["OUTER"] + " " + str(os.getpid())'))
     write_fake(cli.bindir, "agente-falso", "import json, os, subprocess, time\n"
                "os.environ['OUTER'] = str(os.getpid())\n"
+               "open(os.environ['FAKE_OUT'] + '.outer', 'w').write(os.environ['OUTER'])\n"
                "subprocess.Popen(json.loads(os.environ['FAKE_INNER']))\n"
                "time.sleep(600)\n")
     out = cli.tmp / "agent0"
@@ -224,11 +226,13 @@ def test_agente_hijo_comparte_la_instancia_del_raiz(cli):
         time.sleep(0.1)
     try:
         assert rc.read_text().strip() == "0", out.with_suffix(".err").read_text()
-        assert cli.wait_instance(f"chrome.s{p.pid}") is not None
+        outer = out.with_suffix(".outer").read_text()  # the interpreter's own pid (Popen's is a launcher on Windows)
+        assert cli.wait_instance(f"chrome.s{outer}") is not None
         assert len([n for n in cli.instances() if ".s" in n]) == 1
     finally:
         for c in psutil.Process(p.pid).children(recursive=True):
             c.kill()
+        kill_pid(int(out.with_suffix(".outer").read_text()))
 
 
 def test_proxy_se_cierra_solo_si_muere_el_agente(cli):
@@ -236,11 +240,10 @@ def test_proxy_se_cierra_solo_si_muere_el_agente(cli):
     cli.env["BROWSER_HANDLER_OWNER_POLL"] = "0.3"
     p, rc, err = cli.agent()
     assert rc == 0, err
-    name = f"chrome.s{p.pid}"
+    name = f"chrome.s{p.agent_pid}"
     assert cli.wait_instance(name) is not None
     assert (cli.data / name).exists()
-    p.kill()
-    p.wait()
+    cli.kill_agent(p)
     end = time.time() + 30
     while time.time() < end and (name in cli.instances() or (cli.data / name).exists()
                                  or name in cli.port_entries()):
@@ -255,8 +258,9 @@ def test_status_muestra_el_nombre_de_la_sesion(cli):
     assert rc == 0, err
     sessions = cli.home / ".claude" / "sessions"
     sessions.mkdir(parents=True)
-    (sessions / f"{p.pid}.json").write_text(json.dumps({"pid": p.pid, "name": "Mi sesión"}, ensure_ascii=False))
-    assert cli.wait_instance(f"chrome.s{p.pid}") is not None
+    (sessions / f"{p.agent_pid}.json").write_text(json.dumps({"pid": p.agent_pid, "name": "Mi sesión"}, ensure_ascii=False),
+                                                  encoding="utf-8")
+    assert cli.wait_instance(f"chrome.s{p.agent_pid}") is not None
     st = json.loads(cli.run("status", "--json").stdout)
     assert [i["session"] for i in st["instances"]] == ["Mi sesión"]
     # The session's tab doesn't count: only the work tab remains

@@ -19,6 +19,18 @@ GH_ASK = "Bash(gh pr merge*)"
 LABEL = "io.github.mvisca.browser-handler-menubar"
 
 
+def link_target(path):
+    """os.readlink in a comparable form: Windows adds the extended-length path prefix and uses backslashes."""
+    t = os.readlink(path)
+    if t.startswith("\\\\?\\"):
+        t = t[4:]
+    return os.path.normcase(os.path.normpath(t))
+
+
+def norm(path):
+    return os.path.normcase(os.path.normpath(str(path)))
+
+
 class FakeSource:
     def __init__(self, procs=None):
         self.procs = dict(procs or {})  # pid -> argv
@@ -213,8 +225,8 @@ def test_macos_setup_escribe_plist_y_relanza_el_icono(home, mkhost, settings):
     # The kickstart comes after loading the LaunchAgent.
     boot = next(i for i, c in enumerate(host.calls) if c.startswith("launchctl bootstrap "))
     assert host.calls.index(f"launchctl kickstart -k {target}") > boot
-    assert os.readlink(home / ".local/bin/browser-handler") == f"{REPO}/bin/browser-handler"
-    assert os.readlink(home / ".claude/skills/browser-handler") == f"{REPO}/skills/browser-handler"
+    assert link_target(home / ".local/bin/browser-handler") == norm(f"{REPO}/bin/browser-handler")
+    assert link_target(home / ".claude/skills/browser-handler") == norm(f"{REPO}/skills/browser-handler")
     assert hook_cmds(json.loads(settings.read_text(encoding="utf-8")), "SessionStart") == \
         [f"{home.as_posix()}/.local/bin/browser-handler session-start"]
     assert host.spawned == [] and host.killed == []
@@ -242,7 +254,7 @@ def test_linux_desktop_y_relanzamiento(home, mkhost):
     assert S.setup([], host) == 0
     desk = home / ".config/autostart/browser-handler-tray.desktop"
     text = desk.read_text()
-    assert "[Desktop Entry]" in text and f"{REPO}/bin/browser-handler-menubar" in text
+    assert "[Desktop Entry]" in text and A._desktop_quote(f"{REPO}/bin/browser-handler-menubar") in text
     assert host.killed == [4242]
     assert host.spawned == [host.tray_argv()]
     assert host.calls == []  # no launchctl on Linux
@@ -358,7 +370,7 @@ def test_skill_copia_vieja_se_reemplaza_con_copia_de_seguridad(home, mkhost):
     (old / "SKILL.md").write_text("---\nname: browser-handler\ndescription: old\n---\nold body\n")
     host = mkhost("linux")
     assert S.setup([], host) == 0
-    assert old.is_symlink() and os.readlink(old) == f"{REPO}/skills/browser-handler"
+    assert old.is_symlink() and link_target(old) == norm(f"{REPO}/skills/browser-handler")
     [bak] = [p for p in old.parent.iterdir() if p.name.startswith("browser-handler.bak-")]
     assert (bak / "SKILL.md.old").read_text().endswith("old body\n") and not (bak / "SKILL.md").exists()
     assert S.setup([], host) == 0   # idempotent: no second backup

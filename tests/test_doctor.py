@@ -32,6 +32,15 @@ class DoctorEnv(Env):
         self.env["BROWSER_HANDLER_CLAUDE_JSON"] = str(self.claude_json)
         self.register({"browser-handler": {"command": str(CLI), "args": ["mcp-serve"]}})
 
+    def tray_up(self):
+        """Linux/Windows: the icon counts as running if a browser-handler-tray process exists (on Windows,
+        no autostart entry is OK to fake: it lives in the real registry)."""
+        if MAC:
+            return
+        write_fake(self.bindir, "browser-handler-tray", "import time; time.sleep(60)\n")
+        script = self.bindir / ("browser-handler-tray.py" if os.name == "nt" else "browser-handler-tray")
+        self.agents.append(subprocess.Popen([sys.executable, str(script)]))
+
     def register(self, servers):
         self.claude_json.write_text(json.dumps(
             {"projects": {str(self.project): {"mcpServers": servers}, "/otro": {"mcpServers": {}}}}))
@@ -59,11 +68,7 @@ MAC = sys.platform == "darwin"
 
 def test_todo_ok(cli):
     cli.run("start", check=True)
-    if not MAC:
-        # Linux/Windows: the icon counts as running if a browser-handler-tray process exists
-        write_fake(cli.bindir, "browser-handler-tray", "import time; time.sleep(60)\n")
-        script = cli.bindir / ("browser-handler-tray.py" if os.name == "nt" else "browser-handler-tray")
-        cli.agents.append(subprocess.Popen([sys.executable, str(script)]))
+    cli.tray_up()
     r = cli.doctor()
     assert r.returncode == 0, r.stdout + r.stderr
     assert "chrome" in r.stdout.splitlines()[0]
@@ -88,6 +93,7 @@ def test_proxy_caido_falla_con_accion(cli):
 
 def test_instancia_explicita(cli):
     cli.run("start", "--profile", "admin", check=True)
+    cli.tray_up()
     r = cli.doctor("--instance", "chrome.admin")
     assert r.returncode == 0, r.stdout
     assert "chrome.admin" in r.stdout.splitlines()[0]
@@ -101,6 +107,7 @@ def test_instancia_de_la_sesion(cli):
     # The caller (pytest) counts as the agent: picks <browser>.s<pid> if running
     me = os.getpid()
     cli.run("start", "--profile", f"s{me}", check=True)
+    cli.tray_up()
     r = cli.doctor(env={"BROWSER_HANDLER_TEST_AGENT": str(me)})
     assert r.returncode == 0, r.stdout
     assert f"chrome.s{me}" in r.stdout.splitlines()[0]
@@ -153,6 +160,7 @@ def test_requested_sin_decision_en_el_log(cli):
 
 def test_mcp_registro_leido_de_los_ficheros(cli):
     cli.run("start", check=True)
+    cli.tray_up()
     cli.register({"otro": {}})
     r = cli.doctor()
     assert r.returncode == 1

@@ -113,7 +113,7 @@ def test_report_structure_and_redaction(env, tmp_path):
 def test_doctor_report_flag(env, capsys, tmp_path):
     out = tmp_path / "r.md"
     doctor.doctor(["--report", "--output", str(out)])
-    body = out.read_text()
+    body = out.read_text(encoding="utf-8")
     assert body.startswith("# browser-handler report") and "jane" not in body
     capsys.readouterr()
     doctor.doctor(["--report"])

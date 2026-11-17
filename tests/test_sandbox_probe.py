@@ -31,10 +31,14 @@ class Fake:
     def state_dir(self): return "/state"
     def port_base(self): return 9222
     def settings_paths(self): return ["/s.json"]
-    def isdir(self, p): return p in self.dirs
-    def listdir(self, p): return [k.rsplit("/", 1)[1] for k in self.files if k.startswith(p + "/")]
+    # Paths are keyed with "/": on Windows os.path.join in the probe yields backslashes
+    def isdir(self, p): return p.replace("\\", "/") in self.dirs
+    def listdir(self, p):
+        p = p.replace("\\", "/")
+        return [k.rsplit("/", 1)[1] for k in self.files if k.startswith(p + "/")]
 
     def read_text(self, p):
+        p = p.replace("\\", "/")
         if p not in self.files:
             raise FileNotFoundError(p)
         return self.files[p]
@@ -95,6 +99,17 @@ def test_signal_proxy():
     assert sp.probe_signal_proxy(f)[0] == sp.PASS
     f.signal_exc = ProcessLookupError()
     assert sp.probe_signal_proxy(f)[0] == sp.NA
+
+
+def test_signal_proxy_with_windows_paths(monkeypatch):
+    import ntpath
+    f = Fake()
+    inst(f)
+    monkeypatch.setattr(sp.os, "path", ntpath)
+    try:
+        assert sp.probe_signal_proxy(f)[0] == sp.FAIL
+    finally:
+        monkeypatch.undo()
 
 
 def test_browser_cdp_reachable_and_cleanup():
