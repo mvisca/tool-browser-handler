@@ -17,7 +17,7 @@ If a dependency from `requirements.txt` is missing:
 - The feinai DB (`.feinai/`) is local state: it is not committed.
 - Tests do not touch `~/.local/{share,state}/browser-handler`, `~/.claude` or `~/.claude.json`: use
   `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`, `BROWSER_HANDLER_CLAUDE_SETTINGS`,
-  `BROWSER_HANDLER_CLAUDE_JSON` (the `~/.claude.json` read by `doctor`) and `BROWSER_HANDLER_CLAUDE_SESSIONS`
+  `BROWSER_HANDLER_CLAUDE_PLUGINS` (the `installed_plugins.json` read to detect the plugin install), `BROWSER_HANDLER_CLAUDE_JSON` (the `~/.claude.json` read by `doctor`) and `BROWSER_HANDLER_CLAUDE_SESSIONS`
   (the `~/.claude/sessions` from which `status` and the proxy get the session name). `BROWSER_HANDLER_INSTALLED` and `BROWSER_HANDLER_HABITUAL` fix the installed browsers and the user's habitual one. `BROWSER_HANDLER_TEST_AGENT="<pid> [<pid>…]"`
   makes only those pids count as agents (several = child agent under a root one) (session instances with a fake agent).
   `BROWSER_HANDLER_NO_PROC_SCAN=1` skips the scan for foreign debugging ports; `BROWSER_HANDLER_LOG_FLUSH` (seconds, default 1.2) shortens the grouping of whitelisted lines in the action log; `BROWSER_HANDLER_PORT_BASE` moves the

@@ -7,6 +7,7 @@ install needs nothing special: same link, same hook commands, same LaunchAgent l
 uninstall: removes hooks/permissions, autostart entry, running icon, CLI and skill links (not profiles,
 state or the venv). Every outside dependency is injectable through Host (tests never touch the real system).
 """
+import copy
 import json
 import ntpath
 import os
@@ -151,14 +152,38 @@ def _is_our_hook(cmd, arg):
     return prog.replace("\\", "/").rsplit("/", 1)[-1] in HOOK_PROGS
 
 
-def edit_settings(d, mode, entry, plat):
+def plugin_installed(env=None, home=None):
+    """Whether browser-handler runs as a Claude Code plugin: CLAUDE_PLUGIN_ROOT (set for plugin hooks) or the
+    plugin listed in Claude Code's installed_plugins.json. Never raises; unreadable means not installed."""
+    env = os.environ if env is None else env
+    if env.get("CLAUDE_PLUGIN_ROOT"):
+        return True
+    try:
+        with open(paths.claude_plugins(env, home), encoding="utf-8") as f:
+            plugins = json.load(f).get("plugins", {})
+        return any(isinstance(k, str) and k.split("@", 1)[0] == "browser-handler" and v
+                   for k, v in plugins.items())
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def has_our_hooks(d):
+    hooks = d.get("hooks")
+    if not isinstance(hooks, dict):
+        return False
+    return any(_is_our_hook(h.get("command"), arg) for event, arg in HOOKS
+               for g in hooks.get(event, []) for h in g.get("hooks", []))
+
+
+def edit_settings(d, mode, entry, plat, hooks_wanted=True):
     """Adds/removes our SessionStart/SessionEnd hooks and allow/ask rules in the settings dict; idempotent.
+    hooks_wanted=False (the plugin provides the hooks) removes ours and never adds them.
     Leaves the rest untouched."""
     hooks = d.setdefault("hooks", {})
     for event, arg in HOOKS:
         groups = [g for g in hooks.get(event, [])
                   if not any(_is_our_hook(h.get("command"), arg) for h in g.get("hooks", []))]
-        if mode == "add":
+        if mode == "add" and hooks_wanted:
             groups.append({"hooks": [{"type": "command", "command": f"{_quote(entry, plat)} {arg}", "timeout": 10}]})
         if groups:
             hooks[event] = groups
@@ -190,7 +215,16 @@ def claude_settings(mode, host):
     else:
         with open(path, encoding="utf-8") as f:
             d = json.load(f)
-    edit_settings(d, mode, host.entry_point(), host.plat)
+    before = copy.deepcopy(d)
+    plugin = mode == "add" and plugin_installed(host.env, host.home)
+    had_hooks = has_our_hooks(d)
+    edit_settings(d, mode, host.entry_point(), host.plat, hooks_wanted=not plugin)
+    if d == before and os.path.exists(path):
+        return  # nothing to change: leave the file untouched
+    if plugin and had_hooks:
+        _say("plugin installed: removed our hooks from settings.json (the plugin provides them)")
+    elif mode == "add" and not plugin and not had_hooks:
+        _say("added session hooks to settings.json")
     with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
 
@@ -419,6 +453,8 @@ def uninstall(args, host=None):
         print("usage: browser-handler uninstall", file=sys.stderr)
         return 2
     claude_settings("remove", host)
+    if plugin_installed(host.env, host.home):
+        _say("the plugin is still installed: run '/plugin uninstall browser-handler' in Claude Code to remove it")
     autostart.remove(platform=host.plat, env=host.env, home=host.home, run=host.run, winreg=host.winreg)
     if host.plat != "darwin":  # launchd bootout already stopped it
         stop_tray(host)

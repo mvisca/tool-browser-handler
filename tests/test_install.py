@@ -413,3 +413,81 @@ def test_install_sh_pasa_argumentos_a_setup(tmp_path, home, settings):
     subprocess.run([str(REPO / "install.sh"), "--settings-only", "add"], env=env, check=True)
     d = json.loads(settings.read_text(encoding="utf-8"))
     assert hook_cmds(d, "SessionStart") == [f"{home.as_posix()}/.local/bin/browser-handler session-start"]
+
+
+# --- coexistence with the plugin install ---------------------------------------------------------------
+
+def plugins_file(tmp_path, listed=True):
+    p = tmp_path / "installed_plugins.json"
+    plugins = {"browser-handler@mvisca-tfs": [{"scope": "user"}]} if listed else {"other@x": [{"scope": "user"}]}
+    p.write_text(json.dumps({"version": 2, "plugins": plugins}), encoding="utf-8")
+    return p
+
+
+def test_plugin_detection(tmp_path):
+    assert not S.plugin_installed({"BROWSER_HANDLER_CLAUDE_PLUGINS": str(tmp_path / "none.json")}, str(tmp_path))
+    assert S.plugin_installed({"BROWSER_HANDLER_CLAUDE_PLUGINS": str(plugins_file(tmp_path))}, str(tmp_path))
+    assert not S.plugin_installed({"BROWSER_HANDLER_CLAUDE_PLUGINS": str(plugins_file(tmp_path, False))},
+                                  str(tmp_path))
+    assert S.plugin_installed({"CLAUDE_PLUGIN_ROOT": "/x", "BROWSER_HANDLER_CLAUDE_PLUGINS": "/nope"}, str(tmp_path))
+
+
+def test_plugin_present_setup_adds_no_hooks_and_keeps_permissions(settings, mkhost, tmp_path, capsys):
+    host = mkhost(env={"BROWSER_HANDLER_CLAUDE_PLUGINS": str(plugins_file(tmp_path))})
+    d = settings_run("add", host, settings)
+    assert "SessionStart" not in d["hooks"] and "SessionEnd" not in d["hooks"]
+    assert hook_cmds(d, "Stop") == ["say listo"]
+    assert d["permissions"]["allow"] == ALLOW
+    assert capsys.readouterr().out == ""
+
+
+def test_plugin_present_removes_our_manual_hooks(settings, mkhost, tmp_path, capsys):
+    settings_run("add", mkhost(), settings)
+    capsys.readouterr()
+    host = mkhost(env={"BROWSER_HANDLER_CLAUDE_PLUGINS": str(plugins_file(tmp_path))})
+    d = settings_run("add", host, settings)
+    assert hook_cmds(d, "SessionStart") == [] and hook_cmds(d, "SessionEnd") == []
+    assert d["permissions"]["allow"] == ALLOW
+    assert capsys.readouterr().out.count("removed our hooks") == 1
+    first = settings.read_bytes()
+    mtime = settings.stat().st_mtime_ns
+    settings_run("add", host, settings)
+    assert settings.read_bytes() == first and settings.stat().st_mtime_ns == mtime
+    assert capsys.readouterr().out == ""
+
+
+def test_plugin_present_then_removed_hooks_come_back_once(settings, mkhost, tmp_path):
+    pf = plugins_file(tmp_path)
+    env = {"BROWSER_HANDLER_CLAUDE_PLUGINS": str(pf)}
+    with_plugin, without = mkhost(env=env), mkhost(env=env)
+    settings_run("add", without, settings)  # a manual install first (plugin file lists it though)
+    pf.write_text(json.dumps({"plugins": {}}), encoding="utf-8")
+    settings_run("add", without, settings)
+    settings_run("add", without, settings)
+    d = json.loads(settings.read_text(encoding="utf-8"))
+    link = f"{without.home}/.local/bin/browser-handler"
+    assert hook_cmds(d, "SessionStart") == [f"{link} session-start"]
+    manual_bytes = settings.read_bytes()
+    pf.write_text(json.dumps({"plugins": {"browser-handler@m": [{}]}}), encoding="utf-8")
+    for _ in range(2):
+        settings_run("add", with_plugin, settings)
+    assert hook_cmds(json.loads(settings.read_text()), "SessionStart") == []
+    pf.write_text(json.dumps({"plugins": {}}), encoding="utf-8")
+    for _ in range(3):
+        settings_run("add", without, settings)
+    assert settings.read_bytes() == manual_bytes
+
+
+def test_double_manual_setup_is_byte_identical_and_not_rewritten(settings, mkhost):
+    host = mkhost()
+    settings_run("add", host, settings)
+    first, mtime = settings.read_bytes(), settings.stat().st_mtime_ns
+    settings_run("add", host, settings)
+    assert settings.read_bytes() == first and settings.stat().st_mtime_ns == mtime
+
+
+def test_uninstall_notes_plugin_still_installed(mkhost, tmp_path, capsys):
+    assert S.uninstall([], mkhost(env={"BROWSER_HANDLER_CLAUDE_PLUGINS": str(plugins_file(tmp_path))})) == 0
+    assert "/plugin uninstall browser-handler" in capsys.readouterr().out
+    assert S.uninstall([], mkhost()) == 0
+    assert "/plugin uninstall" not in capsys.readouterr().out

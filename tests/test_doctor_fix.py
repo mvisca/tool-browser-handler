@@ -187,6 +187,17 @@ def test_settings_hooks(env, host, tmp_path):
     assert repair.repair_settings(host)[0] == repair.FAILED
 
 
+def test_settings_hooks_skipped_when_plugin_installed(env, host, tmp_path):
+    path = Path(host.settings)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"theme": "dark"}))
+    plugins = tmp_path / "installed_plugins.json"
+    plugins.write_text(json.dumps({"plugins": {"browser-handler@m": [{}]}}))
+    host.env = {"BROWSER_HANDLER_CLAUDE_PLUGINS": str(plugins)}
+    assert repair.repair_settings(host) is None
+    assert json.loads(path.read_text()) == {"theme": "dark"}
+
+
 def doctor_env(env, host, monkeypatch, icon_fail):
     monkeypatch.setattr(setup_mod, "Host", lambda: host)
 

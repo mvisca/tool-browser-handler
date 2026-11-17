@@ -56,6 +56,12 @@ def claude_settings(env=None, home=None):
     return _env(env).get("BROWSER_HANDLER_CLAUDE_SETTINGS") or os.path.join(_home(home), ".claude", "settings.json")
 
 
+def claude_plugins(env=None, home=None):
+    """installed_plugins.json: the registry Claude Code keeps of installed plugins (read-only for us)."""
+    return _env(env).get("BROWSER_HANDLER_CLAUDE_PLUGINS") or os.path.join(
+        _home(home), ".claude", "plugins", "installed_plugins.json")
+
+
 def runtime_dir(env=None, platform=None, home=None):
     """Stable runtime of a plugin install (venv, current, version): outlives each versioned plugin folder."""
     d = data_dir(env, platform, home)
