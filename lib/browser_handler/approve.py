@@ -5,11 +5,7 @@ Prints a letter on stdout and exits 0: N (deny), Y (this time), A (always). On a
 Y and A must come from real input (osl.inputguard); A, and Y where the dialog has no guard (zenity, kdialog,
 AppleScript, Wayland), also need the confirmation challenge. A failed one prints "N wrong" / "N injected".
 Commands without a specific explanation are recorded in uncovered.md (see browser_handler.uncovered).
-Variables: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earlier, minimum 5),
-  BROWSER_HANDLER_APPROVE_DRYRUN=1 (no dialog: AppleScript to stderr and the letter from
-  BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER, default N; "injected" simulates a guard rejection, and
-  BROWSER_HANDLER_APPROVE_DRYRUN_GUARDED=1 a dialog that has the guard; with no challenge hook the
-  dry run's challenge is "cancel").
+Variable: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earlier, minimum 5).
 """
 import json
 import os
@@ -213,6 +209,11 @@ def plain_text(inst, method, raw="", site=None):
         return f"{inst}\n\n{method}\n{raw}"
 
 
+def ask_dialog(head, body, secs, buttons=None):
+    """Show the N/Y/A dialog: (letter or "injected", whether the dialog had the input guard). Tests replace it."""
+    return dialog.ask_guarded(head, body, secs, buttons=buttons)
+
+
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
@@ -238,19 +239,12 @@ def _answer(argv):
     except Exception:
         buttons = None
     t0 = time.monotonic()
-    if os.environ.get("BROWSER_HANDLER_APPROVE_DRYRUN") == "1":
-        print(dialog.applescript(plain, give_up, buttons), file=sys.stderr)
-        ans = os.environ.get("BROWSER_HANDLER_APPROVE_DRYRUN_ANSWER", "N")
-        guarded = os.environ.get("BROWSER_HANDLER_APPROVE_DRYRUN_GUARDED") == "1"
-        dry = True
-    else:
-        head, _, body = plain.partition("\n")
-        ans, guarded = dialog.ask_guarded(head, body, give_up, buttons=buttons)
-        dry = False
-    return _verify(ans, guarded, inst, method, give_up + 5 - (time.monotonic() - t0), dry)
+    head, _, body = plain.partition("\n")
+    ans, guarded = ask_dialog(head, body, give_up, buttons=buttons)
+    return _verify(ans, guarded, inst, method, give_up + 5 - (time.monotonic() - t0))
 
 
-def _verify(ans, guarded, inst, method, left, dry=False):
+def _verify(ans, guarded, inst, method, left):
     """Apply the guard result and the challenge to the human's letter."""
     what = f"{method} on {inst}"
     if ans == "injected":
@@ -260,8 +254,6 @@ def _verify(ans, guarded, inst, method, left, dry=False):
         return "N" if ans != "N" else ans
     if ans == "Y" and guarded:
         return "Y"
-    if dry and not security.test_hook():
-        return "N"  # no GUI in a dry run
     result = security.confirm("Confirm approval", f"{ans} {what}", secs=max(left - 2, 15))
     if result == "ok":
         return ans

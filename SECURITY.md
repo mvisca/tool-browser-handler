@@ -67,3 +67,9 @@ Notes: in X11 the PoC is global (it sees any input on the display); on macOS onl
 ## Confirmation challenge: final step
 
 The last step of the challenge shows three buttons; the real one prints OK for 0.2 s every 2.2-3 s only to identify it. Clicking the real button is accepted at any moment until the 8 s deadline (the 1 s click window is gone). Blind-guess odds stay 1 in 3000 (1/10 x 1/10 x 1/10 x 1/3): OK only identifies the button. A failed challenge now shows a "Not confirmed" screen with the reason before closing.
+
+## No test switches in shipped code
+
+No environment variable changes the challenge or the approval dialog: `security.run_challenge` and `approve.ask_dialog` are plain functions that tests replace with monkeypatch (a test proves the old variables are ignored). Subprocess tests use `tests/cli_launcher.py`, which patches the challenge and then runs the CLI.
+
+Honest limit: that launcher lives in the repo, so a model that uses it on purpose can run `resume` or `whitelist add` without a real challenge. It is not reachable through `bin/` or an environment variable; the real defence is the input guard (only real hardware input passes), not hiding the file.
