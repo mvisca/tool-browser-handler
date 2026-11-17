@@ -414,8 +414,14 @@ def test_poller_tolera_fallos(mb):
     assert mb.Poller().update(None) is False            # no state yet: nothing to change
 
 
-def test_cli_del_repo(mb):
-    assert mb.cli_cmd() == [str(mb.REPO / "bin" / "browser-handler")]
+def test_cli_del_repo(mb, monkeypatch):
+    if sys.platform == "win32":   # a .py is not executable there: without an installed entry point, python -m
+        monkeypatch.setattr(mb.shutil, "which", lambda c: None)
+        assert mb.cli_cmd() == [sys.executable, "-m", "browser_handler.cli"]
+        monkeypatch.setattr(mb.shutil, "which", lambda c: r"C:\venv\Scripts\browser-handler.exe")
+        assert mb.cli_cmd() == [r"C:\venv\Scripts\browser-handler.exe"]
+    else:
+        assert mb.cli_cmd() == [str(mb.REPO / "bin" / "browser-handler")]
 
 
 def test_pystray_prueba_backends(pyst):

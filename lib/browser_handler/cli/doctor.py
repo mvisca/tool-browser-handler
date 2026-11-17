@@ -12,6 +12,7 @@ import sys
 
 from ..osl import browsers as osl_browsers
 from ..osl import platform_key, procs
+from ..osl.autostart import getuid
 from . import instances as inst
 from .common import INST_RE, MENUBAR_LABEL, die, inst_browser, inst_profile, load_config, matches, say
 from .ports_cmd import port_entry
@@ -158,7 +159,7 @@ def check_icon(rep, plat=None, autostart=None, running=None):
         if up:
             rep.ok("icon running")
         else:
-            rep.fail(f"icon stopped → launchctl kickstart -k gui/{os.getuid()}/{MENUBAR_LABEL} (or rerun browser-handler setup)", key="icon")
+            rep.fail(f"icon stopped → launchctl kickstart -k gui/{getuid()}/{MENUBAR_LABEL} (or rerun browser-handler setup)", key="icon")
         return
     if autostart is None:
         autostart = linux_autostart_entry() if plat == "linux" else windows_autostart_entry()

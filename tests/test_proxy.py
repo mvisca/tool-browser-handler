@@ -1,7 +1,6 @@
 import asyncio
 import json
 import os
-import signal
 import socket
 import subprocess
 import sys
@@ -10,7 +9,7 @@ import time
 import aiohttp
 import pytest
 
-from conftest import REPO, TESTS
+from conftest import NEW_GROUP, REPO, TESTS, kill_pid, pid_alive, terminate
 
 PROXY = REPO / "bin" / "browser-handler-proxy"
 SEED = REPO / "share" / "whitelist.seed"
@@ -20,16 +19,6 @@ def free_port():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
-
-
-def pid_alive(pid):
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    # Zombie of another parent: counts as dead
-    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout
-    return bool(out.strip()) and not out.strip().startswith("Z")
 
 
 def wait_for(cond, timeout=10.0):
@@ -62,7 +51,7 @@ class Proxy:
             [sys.executable, str(PROXY), "--instance", instance, "--port", str(self.port),
              "--browser-bin", str(TESTS / "fake_browser.py"),
              "--profile-dir", str(tmp_path / "profile"), "--", *extra],
-            env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **NEW_GROUP,
         )
 
     def wait_ready(self):
@@ -76,7 +65,7 @@ class Proxy:
 
     def stop(self):
         if self.proc.poll() is None:
-            self.proc.send_signal(signal.SIGTERM)
+            terminate(self.proc)
             try:
                 self.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
@@ -84,7 +73,7 @@ class Proxy:
                 self.proc.wait()
         info = getattr(self, "info", None)
         if info and pid_alive(info["browser_pid"]):
-            os.kill(info["browser_pid"], signal.SIGKILL)
+            kill_pid(info["browser_pid"])
 
     def approver_calls(self):
         p = self.approver_log
@@ -501,7 +490,7 @@ async def test_sigterm_cierra_navegador(make_proxy):
     p = make_proxy()
     c = await connect(p)
     bpid = p.info["browser_pid"]
-    p.proc.send_signal(signal.SIGTERM)
+    terminate(p.proc)
     assert await asyncio.to_thread(p.proc.wait, 10) == 0
     assert wait_for(lambda: not pid_alive(bpid))
     assert not p.inst_file.exists()

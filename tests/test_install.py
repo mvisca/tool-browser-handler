@@ -9,6 +9,7 @@ import pytest
 
 from browser_handler.cli import setup as S
 from browser_handler.osl import autostart as A
+from browser_handler.osl.autostart import getuid
 from conftest import REPO, WIN, write_fake
 
 ALLOW = [f"Bash(browser-handler {c}*)" for c in
@@ -104,7 +105,7 @@ def mkhost(tmp_path, home, settings):
              "BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state")}
         e.update(env or {})
         kw.setdefault("gi_ok", lambda: True)
-        h = S.Host(platform=platform, home=str(home), env=e, run=run, source=FakeSource(procs),
+        h = S.Host(platform=platform, home=home.as_posix(), env=e, run=run, source=FakeSource(procs),
                    kill=killed.append, spawn=spawned.append, sleep=lambda s: None,
                    which=lambda c: "/fake/" + c, **kw)
         h.calls, h.killed, h.spawned = calls, killed, spawned
@@ -118,21 +119,21 @@ def hook_cmds(d, event):
 
 def settings_run(mode, host, settings):
     assert S.setup(["--settings-only", mode], host) == 0
-    return json.loads(settings.read_text())
+    return json.loads(settings.read_text(encoding="utf-8"))
 
 
 # --- settings.json ------------------------------------------------------------------------------------
 
 def test_add_migra_browser_dev(settings, home, mkhost):
-    d = json.loads(settings.read_text())
-    old = str(home / ".local/bin/browser-dev")
+    d = json.loads(settings.read_text(encoding="utf-8"))
+    old = f"{home.as_posix()}/.local/bin/browser-dev"
     for event, arg in (("SessionStart", "session-start"), ("SessionEnd", "session-end")):
         d["hooks"][event] = [{"hooks": [{"type": "command", "command": f"{old} {arg}"}]}]
     d["permissions"]["allow"] = ["Bash(browser-dev *)", "Bash(browser-handler *)"]
     settings.write_text(json.dumps(d, indent=2) + "\n")
 
     d = settings_run("add", mkhost(), settings)
-    link = str(home / ".local/bin/browser-handler")
+    link = f"{home.as_posix()}/.local/bin/browser-handler"
     assert hook_cmds(d, "SessionStart") == [f"{link} session-start"]
     assert hook_cmds(d, "SessionEnd") == [f"{link} session-end"]
     assert "Bash(browser-dev *)" not in d["permissions"]["allow"]
@@ -143,7 +144,7 @@ def test_add_idempotente(settings, home, mkhost):
     host = mkhost()
     settings_run("add", host, settings)
     d = settings_run("add", host, settings)
-    link = str(home / ".local/bin/browser-handler")
+    link = f"{home.as_posix()}/.local/bin/browser-handler"
     assert hook_cmds(d, "SessionStart") == [f"{link} session-start"]
     assert hook_cmds(d, "SessionEnd") == [f"{link} session-end"]
     assert hook_cmds(d, "Stop") == ["say listo"]
@@ -152,21 +153,21 @@ def test_add_idempotente(settings, home, mkhost):
 
 
 def test_remove_restaura(settings, mkhost):
-    original = settings.read_text()
+    original = settings.read_text(encoding="utf-8")
     host = mkhost()
     settings_run("add", host, settings)
     settings_run("add", host, settings)
     settings_run("remove", host, settings)
-    assert settings.read_text() == original
+    assert settings.read_text(encoding="utf-8") == original
 
 
 def test_add_reemplaza_hook_de_otra_ruta_y_respeta_ajenos(settings, mkhost):
-    d = json.loads(settings.read_text())
+    d = json.loads(settings.read_text(encoding="utf-8"))
     d["hooks"]["SessionStart"] = [
         {"hooks": [{"type": "command", "command": "/old/repo/bin/browser-handler session-start"}]},
         {"hooks": [{"type": "command", "command": "/x/not-browser-handler session-start"}]},
     ]
-    settings.write_text(json.dumps(d))
+    settings.write_text(json.dumps(d), encoding="utf-8")
     d = settings_run("add", mkhost(), settings)
     cmds = hook_cmds(d, "SessionStart")
     assert "/old/repo/bin/browser-handler session-start" not in cmds
@@ -181,7 +182,7 @@ def test_settings_inexistente(tmp_path, mkhost):
     d = settings_run("add", host, p)
     assert d["permissions"]["allow"] == ALLOW
     settings_run("remove", host, p)
-    assert json.loads(p.read_text()) == {}
+    assert json.loads(p.read_text(encoding="utf-8")) == {}
 
 
 def test_settings_only_modo_invalido(mkhost):
@@ -195,7 +196,7 @@ def test_windows_hook_usa_el_shim_exe_entre_comillas(settings, mkhost, tmp_path)
     d = settings_run("add", mkhost("win32", scripts_dir=scripts), settings)
     assert len(hook_cmds(d, "SessionStart")) == 1
     settings_run("remove", mkhost("win32", scripts_dir=scripts), settings)
-    assert "SessionStart" not in json.loads(settings.read_text()).get("hooks", {})
+    assert "SessionStart" not in json.loads(settings.read_text(encoding="utf-8")).get("hooks", {})
 
 
 # --- autostart ---------------------------------------------------------------------------------------
@@ -207,15 +208,15 @@ def test_macos_setup_escribe_plist_y_relanza_el_icono(home, mkhost, settings):
     text = plist.read_text()
     assert f"<string>{REPO}/bin/browser-handler-menubar</string>" in text
     assert "<key>SuccessfulExit</key><false/>" in text
-    target = f"gui/{os.getuid()}/{LABEL}"
+    target = f"gui/{getuid()}/{LABEL}"
     assert f"launchctl kickstart -k {target}" in host.calls
     # The kickstart comes after loading the LaunchAgent.
     boot = next(i for i, c in enumerate(host.calls) if c.startswith("launchctl bootstrap "))
     assert host.calls.index(f"launchctl kickstart -k {target}") > boot
-    assert os.readlink(home / ".local/bin/browser-handler") == str(REPO / "bin/browser-handler")
-    assert os.readlink(home / ".claude/skills/browser-handler") == str(REPO / "skills/browser-handler")
-    assert hook_cmds(json.loads(settings.read_text()), "SessionStart") == \
-        [f"{home}/.local/bin/browser-handler session-start"]
+    assert os.readlink(home / ".local/bin/browser-handler") == f"{REPO}/bin/browser-handler"
+    assert os.readlink(home / ".claude/skills/browser-handler") == f"{REPO}/skills/browser-handler"
+    assert hook_cmds(json.loads(settings.read_text(encoding="utf-8")), "SessionStart") == \
+        [f"{home.as_posix()}/.local/bin/browser-handler session-start"]
     assert host.spawned == [] and host.killed == []
 
     # Idempotent; uninstall removes plist, links and hooks
@@ -225,7 +226,7 @@ def test_macos_setup_escribe_plist_y_relanza_el_icono(home, mkhost, settings):
     assert not os.path.lexists(home / ".local/bin/browser-handler")
     assert not os.path.lexists(home / ".claude/skills/browser-handler")
     assert f"launchctl bootout {target}" in host.calls
-    assert "SessionStart" not in json.loads(settings.read_text())["hooks"]
+    assert "SessionStart" not in json.loads(settings.read_text(encoding="utf-8"))["hooks"]
 
 
 def test_launch_agents_dir_por_env(tmp_path, mkhost, home):
@@ -320,7 +321,7 @@ def test_migra_browser_dev(home, mkhost):
     (agents / "io.github.mvisca.browser-dev-menubar.plist").write_text("x")
     (home / ".local/bin").mkdir(parents=True)
     os.symlink("/nowhere", home / ".local/bin/browser-dev")
-    host = mkhost("darwin", procs={555: ["chrome", f"--user-data-dir={share}/chrome"]})
+    host = mkhost("darwin", procs={555: ["chrome", f"--user-data-dir={share.as_posix()}/chrome"]})
     assert S.setup([], host) == 0
     assert host.killed == [555]
     assert (home / ".local/share/browser-handler/chrome").is_dir()
@@ -328,7 +329,7 @@ def test_migra_browser_dev(home, mkhost):
     assert not share.exists() and not state.exists()
     assert not (agents / "io.github.mvisca.browser-dev-menubar.plist").exists()
     assert not os.path.lexists(home / ".local/bin/browser-dev")
-    assert f"launchctl bootout gui/{os.getuid()}/io.github.mvisca.browser-dev-menubar" in host.calls
+    assert f"launchctl bootout gui/{getuid()}/io.github.mvisca.browser-dev-menubar" in host.calls
 
 
 def test_migra_chrome_dev(home, mkhost):
@@ -351,6 +352,35 @@ def test_skill_propia_del_usuario_no_se_toca(home, mkhost):
     assert own.is_dir()
 
 
+def test_skill_copia_vieja_se_reemplaza_con_copia_de_seguridad(home, mkhost):
+    old = home / ".claude/skills/browser-handler"
+    old.mkdir(parents=True)
+    (old / "SKILL.md").write_text("---\nname: browser-handler\ndescription: old\n---\nold body\n")
+    host = mkhost("linux")
+    assert S.setup([], host) == 0
+    assert old.is_symlink() and os.readlink(old) == f"{REPO}/skills/browser-handler"
+    [bak] = [p for p in old.parent.iterdir() if p.name.startswith("browser-handler.bak-")]
+    assert (bak / "SKILL.md.old").read_text().endswith("old body\n") and not (bak / "SKILL.md").exists()
+    assert S.setup([], host) == 0   # idempotent: no second backup
+    assert len(list(old.parent.iterdir())) == 2
+
+
+@pytest.mark.parametrize("files", [
+    {"SKILL.md": "---\nname: browser-handler\n---\nx\n", "notes.txt": "mine"},   # extra file
+    {"SKILL.md": "---\nname: other\n---\nx\n"},                                   # not this tool's skill
+    {"SKILL.md": "no frontmatter\n"},
+])
+def test_skill_personalizada_se_conserva_y_avisa(home, mkhost, capsys, files):
+    own = home / ".claude/skills/browser-handler"
+    own.mkdir(parents=True)
+    for n, t in files.items():
+        (own / n).write_text(t)
+    assert S.setup([], mkhost("linux")) == 0
+    assert own.is_dir() and not own.is_symlink() and sorted(f.name for f in own.iterdir()) == sorted(files)
+    assert [p.name for p in own.parent.iterdir()] == ["browser-handler"]
+    assert "skill left as is" in capsys.readouterr().err
+
+
 # --- install.sh: thin wrapper ------------------------------------------------------------------------
 
 def test_install_sh_es_un_wrapper_fino():
@@ -369,5 +399,5 @@ def test_install_sh_pasa_argumentos_a_setup(tmp_path, home, settings):
     env = dict(os.environ, HOME=str(home), BROWSER_HANDLER_CLAUDE_SETTINGS=str(settings),
                PATH=f"{fake}{os.pathsep}{os.environ['PATH']}")
     subprocess.run([str(REPO / "install.sh"), "--settings-only", "add"], env=env, check=True)
-    d = json.loads(settings.read_text())
-    assert hook_cmds(d, "SessionStart") == [f"{home}/.local/bin/browser-handler session-start"]
+    d = json.loads(settings.read_text(encoding="utf-8"))
+    assert hook_cmds(d, "SessionStart") == [f"{home.as_posix()}/.local/bin/browser-handler session-start"]

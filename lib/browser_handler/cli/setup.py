@@ -275,11 +275,41 @@ def migrate(host):
 
 # --- pieces -----------------------------------------------------------------------------------------
 
+def _is_old_skill_copy(d):
+    """A real directory holding only a SKILL.md that declares this tool's skill (an old copy of the repo's)."""
+    try:
+        if os.listdir(d) != ["SKILL.md"]:
+            return False
+        with open(os.path.join(d, "SKILL.md"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if not lines or lines[0].strip() != "---":
+        return False
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if line.split(":", 1)[0].strip() == "name":
+            return line.split(":", 1)[1].strip() == "browser-handler"
+    return False
+
+
+def _backup_skill_copy(dst):
+    """Moves the old copy aside (its SKILL.md renamed so Claude Code does not load it twice)."""
+    bak = f"{dst}.bak-{time.strftime('%Y%m%d-%H%M%S')}"
+    os.rename(dst, bak)
+    os.rename(os.path.join(bak, "SKILL.md"), os.path.join(bak, "SKILL.md.old"))
+    _say(f"replaced an old copy of the skill (backup: {bak})")
+
+
 def link_skill(host):
     src, dst = host.j(host.repo, "skills", "browser-handler"), host.skill_link
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if os.path.exists(dst) and not os.path.islink(dst):
-        return  # the user's own copy: left alone
+        if not _is_old_skill_copy(dst):
+            _warn(f"skill left as is (it is not a plain old copy): {dst}")
+            return
+        _backup_skill_copy(dst)
     if os.path.islink(dst):
         os.remove(dst)
     try:

@@ -2,7 +2,6 @@ import asyncio
 import json
 import re
 import os
-import signal
 import socket
 import subprocess
 import time
@@ -13,7 +12,7 @@ import aiohttp
 import psutil
 import pytest
 
-from conftest import REPO, TESTS, WIN, cli_argv, fake_argv, write_fake
+from conftest import REPO, TESTS, WIN, cli_argv, fake_argv, isolated_env, kill_pid, write_fake
 
 CLI = REPO / "bin" / "browser-handler"
 LAUNCHER = TESTS / "cli_launcher.py"
@@ -116,14 +115,11 @@ class Env:
         }
         self.base = free_base()
         self.env["BROWSER_HANDLER_PORT_BASE"] = str(self.base)
-        if WIN:
-            for k in ("SystemRoot", "SYSTEMROOT", "TEMP", "TMP", "LOCALAPPDATA", "PATHEXT", "COMSPEC"):
-                if k in os.environ:
-                    self.env[k] = os.environ[k]
+        self.env = isolated_env(self.env, home=self.home)
         self.seen_pids = set()
 
     def run(self, *args, check=False, input=None):
-        r = subprocess.run([sys.executable, str(LAUNCHER), *args], env=self.env, capture_output=True, text=True,
+        r = subprocess.run([sys.executable, str(LAUNCHER), *args], env=self.env, capture_output=True, encoding="utf-8", errors="replace",
                            timeout=60, input=input)
         self.note_pids()
         if check:
@@ -178,7 +174,7 @@ class Env:
         # Only processes started by this test (pids read from the isolated state) that are still the proxy
         for pid in self.seen_pids:
             if proxy_alive(pid):
-                os.kill(pid, signal.SIGKILL)
+                kill_pid(pid)
 
 
 def wait_for(cond, timeout=15):
@@ -497,7 +493,7 @@ def test_sessions_ignora_daemon_y_procesos_de_reserva(cli, tmp_path):
         (cs / f"{procs['job'].pid}.json").write_text(json.dumps({"pid": procs["job"].pid, "name": "job"}))
         env = dict(cli.env)
         env.pop("BROWSER_HANDLER_NO_PROC_SCAN", None)
-        r = subprocess.run(cli_argv("status", "--json"), env=env, capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cli_argv("status", "--json"), env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=30)
         pids = {s["pid"] for s in json.loads(r.stdout)["sessions"]}
         assert {procs["job"].pid, procs["cli"].pid} <= pids
         assert not pids & {procs["daemon"].pid, procs["pty"].pid, procs["spare"].pid}
@@ -518,7 +514,7 @@ def test_logs_viejos_de_instancias_paradas_se_borran(cli):
     (cli.state / "chrome.s2.proxy.log").write_text("reciente")
     env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
     subprocess.run(cli_argv("session-start"), env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
-                   capture_output=True, text=True, timeout=30)
+                   capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     assert sorted(f.name for f in cli.state.glob("*.log")) == ["chrome.s2.proxy.log", "menubar.log"]
 
 
@@ -590,7 +586,7 @@ def test_eleccion_de_navegador(cli):
     assert (d["default"], d["recommended"], d["habitual"], d["installed"]) == ("", "brave", "chrome", ["chrome", "brave"])
     env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
     out = subprocess.run(cli_argv("session-start"), env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
-                         capture_output=True, text=True, timeout=30).stdout
+                         capture_output=True, encoding="utf-8", errors="replace", timeout=30).stdout
     assert "the development browser has not been chosen" in out
     assert "doctor" in cli.run("doctor").stdout and "FAIL  the development browser has not been chosen" in cli.run("doctor").stdout
 

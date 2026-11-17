@@ -38,7 +38,7 @@ class DoctorEnv(Env):
 
     def doctor(self, *args, env=None):
         r = subprocess.run(cli_argv("doctor", *args), env=dict(self.env, **(env or {})),
-                           capture_output=True, text=True, timeout=60, cwd=str(self.project))
+                           capture_output=True, encoding="utf-8", errors="replace", timeout=60, cwd=str(self.project))
         self.note_pids()
         return r
 

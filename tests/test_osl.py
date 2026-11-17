@@ -435,21 +435,44 @@ def test_say_die(capsys):
 # --- dispatcher
 
 # Contract of the former bash CLI: --help text and command names
-BASH_HELP = (REPO / "tests" / "cli_help.txt").read_text()
+BASH_HELP = (REPO / "tests" / "cli_help.txt").read_bytes().decode("utf-8").replace("\r\n", "\n")
 BASH_COMMANDS = {"_reap", "actions", "clean", "doctor", "list", "log", "mcp", "mcp-serve", "pause", "ports",
                  "resume", "session-end", "session-start", "sessions", "start", "status", "stop", "use",
                  "whitelist"}
 
 
+def test_script_argv_goes_through_the_interpreter_on_win32():
+    assert procs.script_argv("/r/bin/x", "a", platform="win32", python="py.exe") == ["py.exe", "/r/bin/x", "a"]
+    assert procs.script_argv("C:\\r\\x.py", platform="win32", python="py.exe") == ["py.exe", "C:\\r\\x.py"]
+    assert procs.script_argv("C:\\r\\x.EXE", "a", platform="win32", python="py.exe") == ["C:\\r\\x.EXE", "a"]
+    assert procs.script_argv("/r/bin/x", "a", platform="linux", python="py") == ["/r/bin/x", "a"]
+    assert procs.script_argv("/r/bin/x", platform="darwin") == ["/r/bin/x"]
+
+
+def test_split_command_posix_is_shlex():
+    assert procs.split_command("/a/b 'c d' e", platform="linux") == ["/a/b", "c d", "e"]
+
+
+def test_split_command_win32_keeps_backslashes_and_prefixes_our_scripts():
+    isfile = lambda p: p in ("C:\\bh\\bin\\approve", "C:\\Program Files\\bh\\fake.py")
+    kw = dict(platform="win32", isfile=isfile, python="py.exe")
+    assert procs.split_command("C:\\bh\\bin\\approve", **kw) == ["py.exe", "C:\\bh\\bin\\approve"]
+    assert procs.split_command('"C:\\Program Files\\bh\\fake.py" --x', **kw) == \
+        ["py.exe", "C:\\Program Files\\bh\\fake.py", "--x"]
+    # Not one of our files (a program on PATH, a shim): untouched
+    assert procs.split_command("python C:\\bh\\approve.py", **kw) == ["python", "C:\\bh\\approve.py"]
+    assert procs.split_command("C:\\x\\approve.cmd", **kw) == ["C:\\x\\approve.cmd"]
+
+
 def test_dispatcher_help_matches_bash():
     for flag in ("--help", "-h"):
-        r = subprocess.run(cli_argv(flag), capture_output=True, text=True, timeout=30)
+        r = subprocess.run(cli_argv(flag), capture_output=True, encoding="utf-8", errors="replace", timeout=30)
         assert r.returncode == 0, r.stderr
         assert r.stdout == BASH_HELP
 
 
 def test_dispatcher_unknown_command():
-    r = subprocess.run(cli_argv("nope"), capture_output=True, text=True, timeout=30)
+    r = subprocess.run(cli_argv("nope"), capture_output=True, encoding="utf-8", errors="replace", timeout=30)
     assert (r.returncode, r.stdout, r.stderr) == \
         (1, "", "browser-handler: unknown command: nope (see browser-handler --help)\n")
 

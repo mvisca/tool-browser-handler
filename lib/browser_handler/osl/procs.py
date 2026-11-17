@@ -1,6 +1,8 @@
 """Process tree, liveness and Claude Code agent detection (psutil). Functions take a `source`
 (PsutilSource by default; tests pass a fake with the same methods)."""
 import os
+import shlex
+import sys
 
 import psutil
 
@@ -103,6 +105,31 @@ def parent_chain(pid, max_depth=24, source=None):
         out.append(p)
         p = src.ppid(p)
     return out
+
+
+_DIRECT_EXT = (".exe", ".cmd", ".bat", ".com")
+
+
+def script_argv(path, *args, platform=None, python=None):
+    """argv that runs one of our Python scripts. Windows cannot execute a .py (or an extensionless script)
+    directly (WinError 193), so there it goes through the interpreter."""
+    path = str(path)
+    if (platform or sys.platform) == "win32" and not path.lower().endswith(_DIRECT_EXT):
+        return [python or sys.executable, path, *args]
+    return [path, *args]
+
+
+def split_command(cmd, platform=None, isfile=os.path.isfile, python=None):
+    """Splits a configured command line (BROWSER_HANDLER_APPROVER). On Windows backslashes stay literal
+    and, when the program is one of our scripts (an existing file that is not an .exe/.cmd), the
+    interpreter is put in front."""
+    if (platform or sys.platform) != "win32":
+        return shlex.split(cmd)
+    argv = [a[1:-1] if len(a) > 1 and a[0] == a[-1] and a[0] in "\"'" else a
+            for a in shlex.split(cmd, posix=False)]
+    if argv and isfile(argv[0]):
+        return script_argv(argv[0], *argv[1:], platform="win32", python=python)
+    return argv
 
 
 def _basename(path):
