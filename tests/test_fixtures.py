@@ -3,7 +3,10 @@ import os
 import subprocess
 import sys
 
-from conftest import TESTS
+import pytest
+
+from browser_handler.osl.procs import script_argv
+from conftest import TESTS, WIN, isolated_env
 
 
 def _read_msg(fd):
@@ -15,6 +18,7 @@ def _read_msg(fd):
     return json.loads(buf.split(b"\0", 1)[0])
 
 
+@pytest.mark.skipif(WIN, reason="needs fds 3/4 via preexec_fn (POSIX); the Windows handle pipe is covered in test_proxy_lifecycle")
 def test_fake_browser_get_version():
     # Pipes: the child reads from its fd 3 and writes to its fd 4
     to_r, to_w = os.pipe()
@@ -46,7 +50,7 @@ def test_fake_approver_yes(tmp_path):
     log = tmp_path / "log"
     env = dict(os.environ, FAKE_ANSWER="Y", FAKE_APPROVER_LOG=str(log))
     out = subprocess.run(
-        [str(TESTS / "fake_approver"), "inst", "Page.navigate", "{}"],
+        script_argv(TESTS / "fake_approver", "inst", "Page.navigate", "{}"),
         env=env, capture_output=True, text=True, timeout=5,
     )
     assert out.returncode == 0
@@ -57,3 +61,14 @@ def test_fake_approver_yes(tmp_path):
 def test_state_dir_fixture(state_dir, data_dir):
     assert os.environ["BROWSER_HANDLER_STATE_DIR"] == str(state_dir)
     assert os.environ["BROWSER_HANDLER_DATA_DIR"] == str(data_dir)
+
+
+def test_isolated_env_adds_windows_essentials_only_on_win32():
+    base = {"HOME": "/h"}
+    host = {"SystemRoot": r"C:\Windows", "UserProfile": r"C:\Users\u", "Secret": "x"}
+    assert isolated_env(base, platform="linux", environ=host) == base
+    out = isolated_env(base, platform="win32", environ=host)
+    assert out["SYSTEMROOT"] == r"C:\Windows" and out["USERPROFILE"] == r"C:\Users\u" and "Secret" not in out
+    out = isolated_env(base, home=r"D:\t\home", platform="win32", environ={})
+    assert (out["USERPROFILE"], out["HOMEDRIVE"], out["HOMEPATH"]) == (r"D:\t\home", "D:", r"\t\home")
+    assert out["HOME"] == "/h" and base == {"HOME": "/h"}

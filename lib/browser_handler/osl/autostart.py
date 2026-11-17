@@ -80,8 +80,13 @@ def windows_command(argv):
     return subprocess.list2cmdline(argv)
 
 
+def getuid():
+    """POSIX uid; 0 where it does not exist (Windows), so macOS paths can still be built on any host."""
+    return os.getuid() if hasattr(os, "getuid") else 0
+
+
 def _domain():
-    return f"gui/{os.getuid()}"
+    return f"gui/{getuid()}"
 
 
 def install(argv, *, log, platform=None, env=None, home=None, run=None, winreg=None, sleep=time.sleep):

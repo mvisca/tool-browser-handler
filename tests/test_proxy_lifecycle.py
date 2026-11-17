@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from conftest import REPO, TESTS
+from conftest import REPO, TESTS, WIN
 
 PROXY = REPO / "bin" / "browser-handler-proxy"
 
@@ -52,6 +52,14 @@ def make(mod, tmp_path, *extra):
 
 # --- Browser command line ---
 
+def test_browser_py_fake_goes_through_the_interpreter_only_on_win32():
+    mod = load_proxy()
+    for plat, first in (("win32", [sys.executable, "/t/fake.py"]), ("linux", ["/t/fake.py"])):
+        cmd = mod.browser_cmd("/t/fake.py", "/p", [], ["--remote-debugging-pipe"], plat)
+        assert cmd[:len(first)] == first and cmd[len(first)] == "--remote-debugging-pipe"
+    assert mod.browser_cmd("C:\\b\\brave.exe", "/p", [], [], "win32")[0] == "C:\\b\\brave.exe"
+
+
 @pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
 def test_comando_nunca_abre_puerto_cdp(platform):
     mod = load_proxy()
@@ -75,6 +83,7 @@ def test_flatpak_reenvia_fds_3_y_4(path):
     assert mod.browser_cmd("/usr/bin/chromium", "/p", [], [], "linux")[0] == "/usr/bin/chromium"
 
 
+@pytest.mark.skipif(WIN, reason="remap_fds runs in the child of preexec_fn, which only exists on POSIX")
 def test_remap_fds_no_pisa_fuentes_que_ya_ocupan_3_o_4(tmp_path):
     # In a fresh process the first pipe takes 3 and 4: mapping crosses them ({3: 4, 4: 3} style) and
     # the targets must end up connected to the right ends.
@@ -142,7 +151,8 @@ async def test_windows_launch_lanza_con_handles_y_sin_puerto(tmp_path, state_dir
     with pytest.raises(RuntimeError):
         await proxy.launch()
     cmd = seen["cmd"]
-    assert cmd[1] == "--remote-debugging-pipe" and cmd[2].startswith("--remote-debugging-io-pipes=")
+    assert cmd[0] == sys.executable and cmd[1].endswith("fake_browser.py")   # a .py fake goes via the interpreter
+    assert cmd[2] == "--remote-debugging-pipe" and cmd[3].startswith("--remote-debugging-io-pipes=")
     assert not [a for a in cmd if a.startswith(mod.PORT_FLAGS)] and "--use-mock-keychain" not in cmd
     assert seen["kw"]["close_fds"] is True and "preexec_fn" not in seen["kw"]
     if before is not None:  # the four pipe ends were closed
@@ -150,11 +160,13 @@ async def test_windows_launch_lanza_con_handles_y_sin_puerto(tmp_path, state_dir
 
 
 async def test_windows_io_por_hilos_con_navegador_falso(tmp_path, state_dir, monkeypatch):
-    # The thread-based pipe I/O used on Windows, exercised end to end with the fake browser over POSIX fds
+    # The thread-based pipe I/O used on Windows, exercised end to end with the fake browser. On Windows it
+    # is the real handle pipe (--remote-debugging-io-pipes); elsewhere the same I/O over POSIX fds.
     mod = load_proxy()
-    monkeypatch.setattr(mod, "windows_spawn", lambda r, w: (
-        ["--remote-debugging-pipe"],
-        {"close_fds": False, "preexec_fn": lambda: mod.remap_fds({3: r, 4: w}), "start_new_session": True}))
+    if not WIN:
+        monkeypatch.setattr(mod, "windows_spawn", lambda r, w: (
+            ["--remote-debugging-pipe"],
+            {"close_fds": False, "preexec_fn": lambda: mod.remap_fds({3: r, 4: w}), "start_new_session": True}))
     proxy = make(mod, tmp_path)
     proxy.platform = "win32"
     await proxy.launch()

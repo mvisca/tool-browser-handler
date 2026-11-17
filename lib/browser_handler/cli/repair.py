@@ -7,6 +7,7 @@ import os
 import subprocess
 
 from ..osl import procs
+from ..osl.autostart import getuid
 from . import instances as inst
 from . import ports_cmd, sessions
 from . import setup as setup_mod
@@ -119,7 +120,7 @@ def repair_icon(host):
     """Relaunch the icon; only called when doctor's icon check failed."""
     if host.plat == "darwin":
         run = host.run or (lambda argv: subprocess.run(argv, capture_output=True, timeout=15).returncode)
-        target = f"gui/{os.getuid()}/{MENUBAR_LABEL}"
+        target = f"gui/{getuid()}/{MENUBAR_LABEL}"
         try:
             rc = run(["launchctl", "kickstart", "-k", target])
         except (OSError, subprocess.SubprocessError) as e:

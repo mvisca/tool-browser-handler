@@ -1,6 +1,7 @@
 """Dispatcher: `browser-handler <command> [args]` → cli.<module>.<function>(args) -> exit code.
 Modules are imported lazily, only for the command being run."""
 import importlib
+import os
 import sys
 
 from .common import die
@@ -92,7 +93,18 @@ COMMANDS = {
 }
 
 
+def _utf8_streams():
+    """Windows consoles default to a legacy code page that mangles the '·' and '→' in our output."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+
+
 def main(argv=None):
+    if os.name == "nt":
+        _utf8_streams()
     argv = sys.argv[1:] if argv is None else list(argv)
     cmd = argv[0] if argv and argv[0] else "status"
     if cmd in ("-h", "--help"):
