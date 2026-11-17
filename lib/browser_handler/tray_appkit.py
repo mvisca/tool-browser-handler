@@ -8,7 +8,7 @@ import urllib.request
 from pathlib import Path
 
 from . import menu
-from .menu import POLL, SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status, title_for
+from .menu import SEP, actions_file, cli_args, cli_cmd, latest_log, menu_model, read_status, title_for
 
 try:
     import objc
@@ -16,8 +16,7 @@ try:
                         NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSImage, NSMenu,
                         NSMenuItem, NSRunningApplication, NSStatusBar, NSVariableStatusItemLength,
                         NSWorkspace)
-    from Foundation import (NSMutableAttributedString, NSObject, NSRunLoop, NSRunLoopCommonModes,
-                            NSTimer, NSURL)
+    from Foundation import NSMutableAttributedString, NSObject, NSURL
 except ImportError:
     objc = None
 
@@ -95,22 +94,23 @@ if objc is not None:
     class Bar(NSObject):
         def init(self):
             self = objc.super(Bar, self).init()
-            self.poller, self.busy, self.watcher = menu.Poller(), False, menu.Watcher()
+            self.busy = False
+            self.worker = menu.StatusWorker(read_status, self.state_changed, watcher=menu.Watcher())
             self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
             self.menu = NSMenu.alloc().init()
             self.menu.setAutoenablesItems_(False)
             self.menu.setDelegate_(self)   # filled on open: rebuilding it while open delays the submenus
             self.item.setMenu_(self.menu)
-            self.timer = NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(POLL, self, "tick:", None, True)
-            NSRunLoop.currentRunLoop().addTimer_forMode_(self.timer, NSRunLoopCommonModes)
-            self.tick_(None)
+            self.worker.start()   # polls every POLL s off the main thread; never run a subprocess here
             return self
 
         def tick_(self, _):
-            state = read_status()
-            self.watcher.check(state)
-            if self.poller.update(state):
-                self.rebuild()
+            # no read here: ask the worker, which runs the watcher on each status it reads
+            self.worker.refresh()
+
+        @objc.python_method
+        def state_changed(self):
+            self.performSelectorOnMainThread_withObject_waitUntilDone_("redraw:", None, False)
 
         # --- actions (the CLI can take up to 20 s on start: off the main thread)
         @objc.python_method
@@ -185,7 +185,7 @@ if objc is not None:
         @objc.python_method
         def rebuild(self):
             btn = self.item.button()
-            name, title, dimmed = title_for(self.poller.state)
+            name, title, dimmed = title_for(self.worker.latest())
             btn.setImage_(symbol(name, "browser-handler"))
             btn.setTitle_(title)
             try:
@@ -195,7 +195,7 @@ if objc is not None:
 
         def menuNeedsUpdate_(self, nsmenu):
             self.menu.removeAllItems()
-            self.fill(self.menu, render(menu_model(self.poller.state, self.busy)))
+            self.fill(self.menu, render(menu_model(self.worker.latest(), self.busy)))
 
 
 def main():
