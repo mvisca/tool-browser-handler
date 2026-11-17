@@ -21,6 +21,9 @@ LAUNCHER = TESTS / "cli_launcher.py"
 FAKE_AGENT = '''import os, subprocess, sys, time
 os.environ["BROWSER_HANDLER_TEST_AGENT"] = str(os.getpid())
 cli = os.environ["FAKE_CLI"]
+# On Windows a venv's python.exe is a launcher: Popen.pid is not the interpreter's own pid, so report it
+with open(os.environ["FAKE_OUT"] + ".pid", "w") as f:
+    f.write("%d" % os.getpid())
 argv = ([sys.executable, cli] if sys.platform == "win32" else [cli]) + ["mcp-serve", *os.environ.get("FAKE_ARGS", "").split()]
 out = os.environ["FAKE_OUT"]
 with open(out + ".err", "w") as err:
@@ -146,7 +149,13 @@ class Env:
         self.agents.append(p)
         rc = out.with_suffix(".rc")
         assert wait_for(lambda: rc.exists() and rc.read_text().strip() != "", 30)
+        p.agent_pid = int(out.with_suffix(".pid").read_text())
         return p, int(rc.read_text()), out.with_suffix(".err").read_text()
+
+    def kill_agent(self, p):
+        kill_pid(p.agent_pid)
+        p.kill()
+        p.wait()
 
     def port_entries(self):
         f = self.state / "ports"
@@ -161,6 +170,8 @@ class Env:
 
     def cleanup(self):
         for p in self.agents:
+            if getattr(p, "agent_pid", 0):
+                kill_pid(p.agent_pid)
             if p.poll() is None:
                 p.kill()
                 p.wait()
@@ -519,7 +530,7 @@ def test_logs_viejos_de_instancias_paradas_se_borran(cli):
 
 
 def session_instance(cli, p):
-    name = f"chrome.s{p.pid}"
+    name = f"chrome.s{p.agent_pid}"
     assert wait_for(lambda: name in cli.instances(), 20), name
     cli.note_pids()
     return name
@@ -533,11 +544,10 @@ def test_session_end_libera_solo_su_instancia(cli):
     na, nb = session_instance(cli, a), session_instance(cli, b)
     sess = cli.state / "sessions"
     sess.mkdir(exist_ok=True)
-    (sess / "sess-a").write_text(f"{a.pid} claude {cli.project}\n")
-    (sess / "sess-b").write_text(f"{b.pid} claude {cli.project}\n")
+    (sess / "sess-a").write_text(f"{a.agent_pid} claude {cli.project}\n")
+    (sess / "sess-b").write_text(f"{b.agent_pid} claude {cli.project}\n")
     pa = cli.instances()[na]["pid"]
-    a.kill()
-    a.wait()
+    cli.kill_agent(a)
     cli.run("session-end", input=json.dumps({"session_id": "sess-a", "reason": "other"}), check=True)
     assert wait_for(lambda: na not in cli.instances() and not (cli.data / na).exists()
                     and na not in cli.port_entries(), 30)
@@ -554,15 +564,14 @@ def test_status_recoge_huerfanas(cli):
     na = session_instance(cli, a)
     pa = cli.instances()[na]["pid"]
     assert na in cli.port_entries()
-    a.kill()
-    a.wait()
+    cli.kill_agent(a)
     r = cli.run("status", "--json")
     d = json.loads(r.stdout)
     assert d["instances"] == []
     assert na not in cli.instances()
     assert not (cli.data / na).exists()
     assert na not in cli.port_entries()
-    assert not proxy_alive(pa)
+    assert wait_for(lambda: not proxy_alive(pa), 15)  # the proxy exits on its own after SIGTERM
 
 
 def test_status_recoge_perfil_y_puerto_sin_instancia(cli):

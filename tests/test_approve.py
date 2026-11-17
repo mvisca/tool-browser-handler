@@ -2,6 +2,7 @@ import contextlib
 import io
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 from unittest import mock
 
@@ -63,7 +64,7 @@ def test_shipped_code_has_no_test_switch():
     import re
     pat = re.compile(r"TEST_CHALLENGE|APPROVE_DRYRUN|PYTEST_CURRENT_TEST")
     for f in (REPO / "lib").rglob("*.py"):
-        assert not pat.search(f.read_text()), f
+        assert not pat.search(f.read_text(encoding="utf-8")), f
 
 
 def test_dryrun_default_answer_n():
@@ -409,7 +410,10 @@ def test_ask_linux_tk_when_nothing_else():
 
 def test_ask_windows_uses_tk():
     tk = FakeTk(("button", "A — always"))
-    assert dialog.ask("Open x", "body", 25, platform="win32", which=which_of("zenity"), run=FakeRun(), tkmod=tk) == "A"
+    # no real input guard: the host's own event source must not decide the answer
+    ans, _ = dialog.ask_guarded("Open x", "body", 25, platform="win32", which=which_of("zenity"), run=FakeRun(), tkmod=tk,
+                                make_guard=lambda backend: None)
+    assert ans == "A"
 
 
 def test_ask_macos_native_dialog():
@@ -818,8 +822,13 @@ def sec_run(tmp_path, answer, challenge=None, guarded=False, **extra):
     env = {"BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state"),
            "PATH": str(bindir) + os.pathsep + os.environ["PATH"], "NOTIFY_LOG": str(tmp_path / "notify.log")}
     env.update(extra)
-    return run("chrome", "Page.navigate", "{}", answer=answer, guarded=guarded, challenge=challenge or "cancel",
-               **env)
+    # CreateProcess does not run a .cmd shim for "powershell": on Windows the notification tool is faked in-process
+    log = env["NOTIFY_LOG"]
+    patch = (mock.patch.object(notify.subprocess, "run", lambda argv, **kw: open(log, "a").write(" ".join(argv[1:]) + "\n"))
+             if sys.platform == "win32" else contextlib.nullcontext())
+    with patch:
+        return run("chrome", "Page.navigate", "{}", answer=answer, guarded=guarded,
+                   challenge=challenge or "cancel", **env)
 
 
 @pytest.mark.parametrize("answer,challenge,guarded,out", [

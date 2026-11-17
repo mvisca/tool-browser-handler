@@ -7,6 +7,7 @@ import sys
 import time
 
 import aiohttp
+import psutil
 import pytest
 
 from conftest import NEW_GROUP, REPO, TESTS, kill_pid, pid_alive, terminate
@@ -445,7 +446,9 @@ async def test_fichero_de_instancia(make_proxy, tmp_path, state_dir):
     p = make_proxy()
     info = p.info
     assert set(info) == {"name", "port", "pid", "browser_pid", "profile_dir", "browser_bin", "token", "started"}
-    assert info["name"] == "default" and info["port"] == p.port and info["pid"] == p.proc.pid
+    # On Windows a venv's python.exe is a launcher: the proxy is its child, not the Popen pid
+    mine = {p.proc.pid, *(c.pid for c in psutil.Process(p.proc.pid).children(recursive=True))}
+    assert info["name"] == "default" and info["port"] == p.port and info["pid"] in mine
     assert info["profile_dir"] == str(tmp_path / "profile")
     assert info["browser_bin"] == str(TESTS / "fake_browser.py")
     assert pid_alive(info["browser_pid"])

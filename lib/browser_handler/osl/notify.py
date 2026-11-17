@@ -30,8 +30,8 @@ def command(title, message, platform=None):
     return ["notify-send", "--urgency=critical", title, message]
 
 
-def notify(title, message, platform=None, run=subprocess.run):
+def notify(title, message, platform=None, run=None):
     try:
-        run(command(title, message, platform), capture_output=True, timeout=10)
+        (run or subprocess.run)(command(title, message, platform), capture_output=True, timeout=10)
     except Exception:
         pass

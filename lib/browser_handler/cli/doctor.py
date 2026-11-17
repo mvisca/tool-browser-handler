@@ -231,7 +231,7 @@ def write_report(cfg, name, output):
         rep = diagnose(cfg, name)
     text = report.build(cfg, name or inst.default_browser(cfg) or "", buf.getvalue())
     if output:
-        with open(output, "w") as f:
+        with open(output, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         say(f"report written to {output}")
     else:
