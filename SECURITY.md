@@ -73,3 +73,19 @@ The last step of the challenge shows three buttons; the real one prints OK for 0
 No environment variable changes the challenge or the approval dialog: `security.run_challenge` and `approve.ask_dialog` are plain functions that tests replace with monkeypatch (a test proves the old variables are ignored). Subprocess tests use `tests/cli_launcher.py`, which patches the challenge and then runs the CLI.
 
 Honest limit: that launcher lives in the repo, so a model that uses it on purpose can run `resume` or `whitelist add` without a real challenge. It is not reachable through `bin/` or an environment variable; the real defence is the input guard (only real hardware input passes), not hiding the file.
+
+## Challenge attack verdict
+
+| Date | OS | Technique | Result |
+|---|---|---|---|
+| 2026-11-17 | macOS | cgevent-mouse | blocked-other |
+| 2026-11-17 | macOS | cgevent-keyboard | blocked-other |
+
+Decision rule: if no technique passes, the bar-and-buttons challenge is robust. If any technique passes (PASSED-OK), open a new spec for biometrics (Touch ID / Windows Hello / polkit) and keep the challenge only as the alternative without biometrics.
+
+### Reading of the 2026-11-17 macOS run (inconclusive for the guard)
+
+- Both techniques ended as `blocked-other` (not `blocked-injected`), and a follow-up `scripts/guard_poc.py --inject` on the same terminal saw **0 events at all**: the synthetic events never reached the window. This terminal has no Accessibility permission, and macOS silently drops posted input (and refuses System Events keystrokes) without it.
+- So what held here is **macOS blocking synthetic input for a process without Accessibility permission**, not the input guard. The challenge and the guard were not exercised against delivered injected events.
+- Consequence: the verdict "robust" is only valid for a machine where the terminal/agent process has no Accessibility permission. If that permission is granted, the guard is the only defence and has **not** been tested yet.
+- To test the guard properly, run the attack again with Accessibility granted to the terminal, on purpose and temporarily, and revoke it afterwards. Until then the decision about biometrics stays open.
