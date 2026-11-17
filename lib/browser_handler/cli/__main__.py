@@ -46,6 +46,8 @@ it (registry $STATE/ports; clean does not free it). Port in use → start fails,
                                   deletes named profiles
   browser-handler doctor --report [--output FILE]   anonymized Markdown report (versions, doctor lines, log tails; no
                                   paths, user, sessions, URLs or titles) to paste in a bug report; not combinable with --fix
+  browser-handler bootstrap           (plugin hook, internal) keep the stable runtime in the data dir: venv, current plugin
+                                  root, version stamp; installs in the background when missing or outdated; prints one status line
   browser-handler -h | --help         this help
 Claude Code hooks (read the hook JSON from stdin):
   browser-handler session-start       register the session
@@ -88,6 +90,7 @@ COMMANDS = {
     "doctor": ("browser_handler.cli.doctor", "doctor"),
     "mcp": ("browser_handler.cli.mcp", "mcp"),
     "mcp-serve": ("browser_handler.cli.mcp", "mcp_serve"),
+    "bootstrap": ("browser_handler.cli.bootstrap", "bootstrap"),
     "setup": ("browser_handler.cli.setup", "setup"),
     "uninstall": ("browser_handler.cli.setup", "uninstall"),
 }
