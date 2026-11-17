@@ -501,3 +501,16 @@ def test_dispatcher_missing_module(monkeypatch, capsys):
     monkeypatch.setitem(climain.COMMANDS, "zzz", ("browser_handler.cli._does_not_exist", "f"))
     assert climain.main(["zzz"]) == 1
     assert "zzz: not implemented" in capsys.readouterr().err
+
+
+def _fake_psutil_process(api):
+    conn = types.SimpleNamespace(laddr=types.SimpleNamespace(ip="127.0.0.1", port=9222), status="LISTEN")
+    other = types.SimpleNamespace(laddr=types.SimpleNamespace(ip="127.0.0.1", port=1), status="ESTABLISHED")
+    return type("P", (), {api: lambda self, kind=None: [conn, other]})()
+
+
+@pytest.mark.parametrize("api", ["net_connections", "connections"])
+def test_psutil_listen_old_and_new_api(monkeypatch, api):
+    monkeypatch.setattr(procs.psutil, "CONN_LISTEN", "LISTEN")
+    monkeypatch.setattr(procs.psutil, "Process", lambda pid: _fake_psutil_process(api))
+    assert procs.PsutilSource().listen(1) == [("127.0.0.1", 9222)]

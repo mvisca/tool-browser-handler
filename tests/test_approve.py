@@ -401,7 +401,10 @@ def test_ask_linux_falls_back_when_backend_cannot_start():
 
 def test_ask_linux_tk_when_nothing_else():
     tk = FakeTk(("key", "y"))
-    assert dialog.ask("Open x", "body", 25, platform="linux", which=which_of(), run=FakeRun(), tkmod=tk) == "Y"
+    # no real input guard (a desktop session would otherwise provide one)
+    ans, _ = dialog.ask_guarded("Open x", "body", 25, platform="linux", which=which_of(), run=FakeRun(), tkmod=tk,
+                                make_guard=lambda backend: None)
+    assert ans == "Y"
 
 
 def test_ask_windows_uses_tk():
