@@ -74,6 +74,59 @@ class Poller:
         return False
 
 
+class StatusWorker:
+    """Reads the status off the UI thread: one daemon thread, at most one read in flight, latest() never waits.
+    Each read goes through the Watcher and the Poller (FAILS_MAX semantics); on_change runs on the worker
+    thread when the state to show changed (the frontend hops to its UI thread there)."""
+
+    def __init__(self, read, on_change, interval=POLL, watcher=None, poller=None):
+        self.read, self.on_change, self.interval = read, on_change, interval
+        self.watcher, self.poller = watcher, poller or Poller()
+        self._busy = threading.Lock()   # held while a read is in flight
+        self._wake, self._stop, self.thread = threading.Event(), threading.Event(), None
+
+    def latest(self):
+        return self.poller.state
+
+    def fetch_once(self):
+        """One read now; False (and no read) if another one is already in flight."""
+        if not self._busy.acquire(blocking=False):
+            return False
+        try:
+            try:
+                state = self.read()
+            except Exception:   # noqa: BLE001 (a failed read is a None state)
+                state = None
+            if self.watcher is not None:
+                self.watcher.check(state)
+            changed = self.poller.update(state)
+        finally:
+            self._busy.release()
+        if changed:
+            self.on_change()
+        return True
+
+    def refresh(self):
+        """Ask for a read right away (e.g. after a CLI action finished)."""
+        self._wake.set()
+
+    def start(self):
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def stop(self):
+        self._stop.set()
+        self._wake.set()
+        if self.thread is not None:
+            self.thread.join(timeout=15)
+
+    def _loop(self):
+        while not self._stop.is_set():
+            self.fetch_once()
+            self._wake.wait(self.interval)
+            self._wake.clear()
+
+
 def _log_event(kind, detail):
     from . import security
     security.log_event(kind, detail)
