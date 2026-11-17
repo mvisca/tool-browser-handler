@@ -43,7 +43,10 @@ class PsutilSource:
     def listen(self, pid):
         """[(ip, port)] of the pid's listening TCP sockets."""
         try:
-            conns = psutil.Process(pid).net_connections(kind="tcp")
+            proc = psutil.Process(pid)
+            # net_connections arrived in psutil 6.0; older versions only have connections().
+            fn = getattr(proc, "net_connections", None) or proc.connections
+            conns = fn(kind="tcp")
         except _GONE:
             return []
         return [(c.laddr.ip, c.laddr.port) for c in conns if c.status == psutil.CONN_LISTEN and c.laddr]
