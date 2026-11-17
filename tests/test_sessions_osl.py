@@ -275,3 +275,26 @@ def test_reap_waits_for_the_ending_agent(cfg, stubs):
     hooks.reap(["4242"], cfg=cfg, source=src, sleep=sleep)
     assert slept == [0.5, 0.5, 0.5, hooks.REAP_GRACE]
     assert ("stop", ("--all",)) in stubs.calls
+
+
+def test_double_session_start_same_id_is_a_noop(cfg, stubs, capsys, monkeypatch):
+    monkeypatch.setenv("BROWSER_HANDLER_TEST_AGENT", str(os.getppid()))
+    stubs.default = ""
+    stdin = '{"session_id": "dup-1", "cwd": "/tmp/p"}'
+    hooks.session_start([], cfg=cfg, stdin=stdin)
+    assert "has not been chosen" in capsys.readouterr().out
+    path = os.path.join(cfg.sessions, "dup-1")
+    mtime = os.stat(path).st_mtime_ns
+    hooks.session_start([], cfg=cfg, stdin=stdin)
+    assert capsys.readouterr().out == "" and os.listdir(cfg.sessions) == ["dup-1"]
+    assert os.stat(path).st_mtime_ns == mtime
+
+
+def test_double_session_end_same_id_spawns_reap_once(cfg, stubs):
+    spawned = []
+    spawn = lambda c, apid: spawned.append(apid)  # noqa: E731
+    write(os.path.join(cfg.sessions, "sess-d"), "4242 claude /p\n")
+    stdin = '{"session_id": "sess-d", "reason": "other"}'
+    hooks.session_end([], cfg=cfg, stdin=stdin, spawn=spawn)
+    hooks.session_end([], cfg=cfg, stdin=stdin, spawn=spawn)
+    assert spawned == ["4242"]

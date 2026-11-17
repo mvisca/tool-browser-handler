@@ -48,6 +48,27 @@ def _no_default(cfg):
         return True
 
 
+def _ended_dir(cfg):
+    return os.path.join(cfg.state_dir, "ended")
+
+
+def _claim_end(cfg, sid):
+    """Marks the session as ended; False if it already was (the plugin hooks and a manual install both fired).
+    Markers older than a day are dropped."""
+    d = _ended_dir(cfg)
+    os.makedirs(d, exist_ok=True)
+    cutoff = time.time() - 86400
+    for f in os.listdir(d):
+        with contextlib.suppress(OSError):
+            if os.path.getmtime(os.path.join(d, f)) < cutoff:
+                os.remove(os.path.join(d, f))
+    try:
+        os.close(os.open(os.path.join(d, sid), os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return False
+    return True
+
+
 def session_start(args, cfg=None, stdin=None, source=None):
     cfg = cfg or load_config()
     raw = _read_stdin() if stdin is None else stdin
@@ -60,6 +81,12 @@ def session_start(args, cfg=None, stdin=None, source=None):
     apid, atype = found
     cwd = hook_field("cwd", raw) or os.getcwd()
     os.makedirs(cfg.sessions, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.remove(os.path.join(_ended_dir(cfg), sid))  # a resumed id can end again
+    with contextlib.suppress(OSError):
+        with open(os.path.join(cfg.sessions, sid), encoding="utf-8", errors="replace") as fh:
+            if fh.readline().split()[:2] == [str(apid), atype]:
+                return 0  # already registered by the other hook set
     for f in os.listdir(cfg.sessions):
         path = os.path.join(cfg.sessions, f)
         try:
@@ -99,6 +126,9 @@ def session_end(args, cfg=None, stdin=None, source=None, spawn=None):
     sid = hook_field("session_id", raw)
     apid = ""
     if ID_RE.fullmatch(sid):
+        os.makedirs(cfg.state_dir, exist_ok=True)
+        if not _claim_end(cfg, sid):
+            return 0
         path = os.path.join(cfg.sessions, sid)
         if os.path.isfile(path):
             with contextlib.suppress(OSError):

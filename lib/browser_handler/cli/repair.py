@@ -160,6 +160,8 @@ def settings_missing(host):
 
 
 def repair_settings(host):
+    if setup_mod.plugin_installed(host.env, host.home):
+        return None  # the plugin provides the hooks; setup removes any duplicate
     miss = settings_missing(host)
     if miss is None:
         return FAILED, f"cannot read {host.settings}: hooks not checked"
