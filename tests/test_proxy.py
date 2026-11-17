@@ -52,6 +52,7 @@ class Proxy:
         e = dict(os.environ)
         e.update({
             "BROWSER_HANDLER_STATE_DIR": str(state_dir),
+            "BROWSER_HANDLER_LOG_FLUSH": "0.05",
             "BROWSER_HANDLER_APPROVER": str(TESTS / "fake_approver"),
             "FAKE_APPROVER_LOG": str(self.approver_log),
         })
@@ -90,6 +91,7 @@ class Proxy:
         return p.read_text().splitlines() if p.exists() else []
 
     def log_lines(self):
+        time.sleep(0.25)  # grouped whitelist lines are flushed after BROWSER_HANDLER_LOG_FLUSH
         p = self.state_dir / "actions.jsonl"
         if not p.exists():
             return []

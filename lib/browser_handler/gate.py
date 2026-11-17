@@ -253,7 +253,7 @@ class Whitelist:
 
 class ActionLog:
     """Full lines for human decisions; whitelisted calls are counted per second and method, without params."""
-    FLUSH_AFTER = 1.2
+    FLUSH_AFTER = float(os.environ.get("BROWSER_HANDLER_LOG_FLUSH", "1.2"))  # seconds; tests shorten it
 
     def __init__(self, path, max_bytes=logrotate.MAX_BYTES, keep_days=logrotate.KEEP_DAYS):
         self.path = Path(path)
