@@ -571,7 +571,7 @@ def test_status_recoge_huerfanas(cli):
     assert na not in cli.instances()
     assert not (cli.data / na).exists()
     assert na not in cli.port_entries()
-    assert not proxy_alive(pa)
+    assert wait_for(lambda: not proxy_alive(pa), 15)  # the proxy exits on its own after SIGTERM
 
 
 def test_status_recoge_perfil_y_puerto_sin_instancia(cli):
