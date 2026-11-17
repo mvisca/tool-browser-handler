@@ -1,0 +1,11 @@
+{
+  "name": "mvisca-tfs",
+  "owner": { "name": "mvisca-tfs" },
+  "plugins": [
+    {
+      "name": "browser-handler",
+      "source": "./",
+      "description": "Development browser (Chrome, Brave or Chromium) behind a CDP proxy with human approval"
+    }
+  ]
+}
