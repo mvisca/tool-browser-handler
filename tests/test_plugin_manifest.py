@@ -8,8 +8,6 @@ import pytest
 
 from conftest import REPO
 
-# Commands that the bootstrap task (TASK-007-A) adds to the CLI map; not present until both are merged.
-PROVIDED_ELSEWHERE = {"bootstrap"}
 ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}"
 
 
@@ -24,7 +22,7 @@ def pyproject_version():
 
 def cli_commands():
     from browser_handler.cli.__main__ import COMMANDS
-    return set(COMMANDS) | PROVIDED_ELSEWHERE
+    return set(COMMANDS)
 
 
 def hook_commands():
