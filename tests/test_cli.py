@@ -401,6 +401,21 @@ def test_actions(cli):
     assert cli.run("actions", "1", check=True).stdout.splitlines() == out[2:]
 
 
+def test_actions_lee_a_traves_de_la_rotacion(cli):
+    import gzip
+    import json as _json
+    st = cli.state
+    def line(m):
+        return _json.dumps({"ts": "t", "instance": "chrome", "decision": "N", "method": m}) + "\n"
+    with gzip.open(st / "actions.jsonl.20231101-000000.gz", "wt") as f:
+        f.write(line("A.one") + line("A.two"))
+    (st / "actions.jsonl").write_text(line("A.three") + _json.dumps(
+        {"ts": "t", "instance": "chrome", "decision": "whitelist", "method": "DOM.getDocument", "count": 7}) + "\n")
+    out = cli.run("actions", "3", check=True).stdout.splitlines()
+    assert [o.split()[-1] for o in out] == ["A.two", "A.three", "x7"]
+    assert out[-1].split()[-2] == "DOM.getDocument"
+
+
 def test_mcp_instancia(cli):
     # No registry entry: error
     r = cli.run("mcp", "on", str(cli.project), "--instance", "chrome.admin")

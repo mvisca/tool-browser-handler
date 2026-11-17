@@ -3,15 +3,17 @@ import asyncio
 import json
 import os
 import re
+import atexit
 import shutil
 import signal
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
 
 import psutil
 
-from . import watch
+from . import logrotate, watch
 
 METHOD_RE = re.compile(r"^[A-Z][A-Za-z]+\.[A-Za-z]+\*?(@\S+)?$")
 TTL_RE = re.compile(r"^#\s*ttl\s+(\S+)\s+(\d+)\s*$")
@@ -250,13 +252,71 @@ class Whitelist:
 
 
 class ActionLog:
-    def __init__(self, path):
+    """Full lines for human decisions; whitelisted calls are counted per second and method, without params."""
+    FLUSH_AFTER = 1.2
+
+    def __init__(self, path, max_bytes=logrotate.MAX_BYTES, keep_days=logrotate.KEEP_DAYS):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = max_bytes
+        self.keep_days = keep_days
+        self._lock = threading.RLock()
+        self._pending = {}  # (second, instance, client, method, site) -> count
+        self._timer = None
+        atexit.register(self.flush)
+
+    def _append(self, entries):
+        logrotate.rotate_if_needed(self.path, self.max_bytes, self.keep_days)
+        with open(self.path, "a") as f:
+            for e in entries:
+                f.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+    @staticmethod
+    def _now():
+        return datetime.now().astimezone().isoformat(timespec="seconds")
+
+    def _drain(self, below=None):
+        keys = [k for k in self._pending if below is None or k[0] < below]
+        out = []
+        for k in sorted(keys):
+            ts, instance, client, method, site = k
+            e = {"ts": ts, "instance": instance, "client": client, "method": method,
+                 "decision": "whitelist", "count": self._pending.pop(k)}
+            if site:
+                e["site"] = site
+            out.append(e)
+        return out
+
+    def flush(self):
+        with self._lock:
+            if self._timer:
+                self._timer.cancel()
+                self._timer = None
+            out = self._drain()
+            if out:
+                self._append(out)
+
+    def _timed_flush(self):
+        with self._lock:
+            self._timer = None
+        self.flush()
+
+    def write_whitelisted(self, instance, client, method, site=None):
+        ts = self._now()
+        with self._lock:
+            out = self._drain(below=ts)
+            if out:
+                self._append(out)
+            key = (ts, instance, client, method, site)
+            self._pending[key] = self._pending.get(key, 0) + 1
+            if self._timer is None:
+                self._timer = threading.Timer(self.FLUSH_AFTER, self._timed_flush)
+                self._timer.daemon = True
+                self._timer.start()
 
     def write(self, instance, client, method, params, decision, ms, site=None):
         entry = {
-            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+            "ts": self._now(),
             "instance": instance,
             "client": client,
             "method": method,
@@ -266,8 +326,9 @@ class ActionLog:
         }
         if site:
             entry["site"] = site
-        with open(self.path, "a") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        with self._lock:
+            out = self._drain()  # keep the order: pending counts go before this line
+            self._append(out + [entry])
 
 
 class Gate:
@@ -288,6 +349,7 @@ class Gate:
     async def check(self, client, method, params, site_of=None):
         t0 = time.monotonic()
         site = None
+        asked = False  # a human was (or could have been) asked: that call keeps its full line
         if self.paused_path.exists():
             decision = "paused"
         elif self.whitelist.allows(method):
@@ -302,6 +364,7 @@ class Gate:
                 decision = "whitelist"
             else:
                 # Log on arrival: if the client leaves while waiting, it stays "cancelled"
+                asked = True
                 self.log.write(self.instance, client, method, params, "requested", 0, site=site)
                 try:
                     decision = await self._ask(method, params, site)
@@ -309,6 +372,9 @@ class Gate:
                     ms = int((time.monotonic() - t0) * 1000)
                     self.log.write(self.instance, client, method, params, "cancelled", ms, site=site)
                     raise
+        if decision == "whitelist" and not asked:
+            self.log.write_whitelisted(self.instance, client, method, site=site)
+            return None
         ms = int((time.monotonic() - t0) * 1000)
         self.log.write(self.instance, client, method, params, decision, ms, site=site)
         return REASONS.get(decision)
