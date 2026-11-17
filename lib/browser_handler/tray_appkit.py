@@ -95,7 +95,7 @@ if objc is not None:
     class Bar(NSObject):
         def init(self):
             self = objc.super(Bar, self).init()
-            self.poller, self.busy = menu.Poller(), False
+            self.poller, self.busy, self.watcher = menu.Poller(), False, menu.Watcher()
             self.item = NSStatusBar.systemStatusBar().statusItemWithLength_(NSVariableStatusItemLength)
             self.menu = NSMenu.alloc().init()
             self.menu.setAutoenablesItems_(False)
@@ -107,7 +107,9 @@ if objc is not None:
             return self
 
         def tick_(self, _):
-            if self.poller.update(read_status()):
+            state = read_status()
+            self.watcher.check(state)
+            if self.poller.update(state):
                 self.rebuild()
 
         # --- actions (the CLI can take up to 20 s on start: off the main thread)

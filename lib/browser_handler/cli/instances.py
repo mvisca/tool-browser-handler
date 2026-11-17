@@ -16,6 +16,7 @@ from ..osl import browsers as osl_browsers
 from ..osl import habitual as osl_habitual
 from ..osl import ports as osl_ports
 from ..osl import procs
+from .. import watch
 from .common import BROWSERS, PROFILE_RE, die, load_config, matches, say
 from .ports_cmd import assign_port
 
@@ -199,6 +200,7 @@ def stop_one(cfg, name, quiet=False):
         return
     _, _, pid, bpid = line
     profile = _read_json(f).get("profile_dir") or ""
+    watch.mark_stop(cfg.state_dir, name)
     _signal(pid)
     for _ in range(40):
         if not os.path.isfile(f):

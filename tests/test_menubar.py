@@ -469,3 +469,48 @@ def test_frontends_notify_resume_outcome(mb, appkit, pyst, monkeypatch):
         monkeypatch.setattr("threading.Thread", lambda target, daemon: types.SimpleNamespace(start=target))
         pyst.Tray.run_cli(t, ["resume"])
         assert seen == [want]
+
+
+# --- alert watcher wiring
+
+def test_watcher_logs_and_notifies_each_alert(mb, state_dir):
+    got = {"log": [], "notify": []}
+    w = mb.Watcher(state_dir, notify=lambda t, m: got["notify"].append(m),
+                   log=lambda k, d: got["log"].append(k), spawn=lambda f: f())
+    first = {"instances": [{"name": "chrome"}], "paused": False, "others": []}
+    w.check(first)
+    w.check({"instances": [], "paused": False, "others": []})
+    assert got["log"] == ["proxy-died"] and len(got["notify"]) == 1 and "chrome" in got["notify"][0]
+
+
+def test_watcher_is_silent_after_a_cli_stop(mb, state_dir):
+    from browser_handler import watch
+    got = []
+    w = mb.Watcher(state_dir, notify=lambda t, m: got.append(m), log=lambda k, d: got.append(k), spawn=lambda f: f())
+    w.check({"instances": [{"name": "chrome"}], "paused": False, "others": []})
+    watch.mark_stop(state_dir, "chrome")
+    w.check({"instances": [], "paused": False, "others": []})
+    assert got == []
+
+
+def test_watcher_ignores_unreadable_status(mb, state_dir):
+    got = []
+    w = mb.Watcher(state_dir, notify=lambda t, m: got.append(m), log=lambda k, d: got.append(k), spawn=lambda f: f())
+    w.check({"instances": [{"name": "chrome"}], "paused": False, "others": []})
+    w.check(None)
+    w.check({"instances": [{"name": "chrome"}], "paused": False, "others": []})
+    assert got == []
+
+
+def test_watcher_never_raises(mb, state_dir):
+    def boom(*a):
+        raise OSError("x")
+    w = mb.Watcher(state_dir, notify=boom, log=boom, spawn=lambda f: f())
+    w.check({"instances": [{"name": "chrome"}], "paused": False, "others": []})
+    w.check({"instances": [], "paused": False, "others": []})
+
+
+def test_frontends_call_the_watcher_each_poll(appkit, pyst):
+    import inspect
+    assert "watcher" in inspect.getsource(pyst.Tray.tick)
+    assert "watcher" in inspect.getsource(appkit).split("def tick_")[1].split("def ")[0]
