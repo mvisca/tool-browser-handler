@@ -11,6 +11,8 @@ from pathlib import Path
 
 import psutil
 
+from . import watch
+
 METHOD_RE = re.compile(r"^[A-Z][A-Za-z]+\.[A-Za-z]+\*?(@\S+)?$")
 TTL_RE = re.compile(r"^#\s*ttl\s+(\S+)\s+(\d+)\s*$")
 WRITE_TTL = 5 * 86400   # 5 days: writes and general interaction
@@ -92,6 +94,7 @@ class Whitelist:
         if not self.path.exists():
             self.path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(self.seed_path, self.path)
+            watch.sign_whitelist(self.path)
         self._stamp = None
         self._exact = set()
         self._prefixes = set()  # (prefix, site)
@@ -125,7 +128,8 @@ class Whitelist:
         stamp = (st.st_mtime_ns, st.st_size)
         if stamp == self._stamp and not any(exp <= now for exp in self._expires.values()):
             return
-        raw_lines = self.path.read_text().splitlines()
+        old_text = self.path.read_text()
+        raw_lines = old_text.splitlines()
         ttls, body = {}, []
         for raw in raw_lines:
             m_ttl = TTL_RE.match(raw.strip())
@@ -172,7 +176,9 @@ class Whitelist:
         if ttls != expires:
             dirty = True
         if dirty:
-            self.path.write_text("\n".join(out_lines) + ("\n" if out_lines else ""))
+            new_text = "\n".join(out_lines) + ("\n" if out_lines else "")
+            self.path.write_text(new_text)
+            watch.sign_if_clean(self.path, old_text, new_text)
             st = self.path.stat()
             stamp = (st.st_mtime_ns, st.st_size)
         self._exact, self._prefixes, self._expires, self._stamp = exact, prefixes, expires, stamp
@@ -219,6 +225,7 @@ class Whitelist:
             if ttl is not None:
                 f.write(f"# ttl {key} {int(now + ttl)}\n")
             f.write(key + "\n")
+        watch.sign_whitelist(self.path)
         self._reload()
         return True
 
@@ -237,6 +244,7 @@ class Whitelist:
                 continue
             out.append(raw)
         self.path.write_text("\n".join(out) + ("\n" if out else ""))
+        watch.sign_whitelist(self.path)
         self._reload()
         return True
 

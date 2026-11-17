@@ -13,8 +13,11 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
+from . import watch
+from .osl import notify as osl_notify
 from .osl import paths
 
 POLL = 2.0
@@ -69,6 +72,47 @@ class Poller:
             self.state = state
             return True
         return False
+
+
+def _log_event(kind, detail):
+    from . import security
+    security.log_event(kind, detail)
+
+
+def _spawn(fn):
+    threading.Thread(target=fn, daemon=True).start()
+
+
+class Watcher:
+    """Runs the alert watcher on each status the icon reads. check() costs a few stat() calls and a dict
+    compare (files are re-read only when their stamp changes); logging and notifying, which only happen on
+    an alert, go to a background thread so the menu never waits for them."""
+
+    def __init__(self, state=None, notify=osl_notify.notify, log=_log_event, spawn=_spawn):
+        self.sampler = watch.Sampler(state if state is not None else state_dir())
+        self.prev, self.notify, self.log, self.spawn = None, notify, log, spawn
+        self._lock = threading.Lock()   # the pystray poll thread and the CLI-action thread both tick
+
+    def check(self, status):
+        if status is None:
+            return
+        try:
+            with self._lock:
+                cur = self.sampler.sample(status)
+                alerts = watch.diff(self.prev, cur)
+                self.prev = cur
+        except (OSError, KeyError, TypeError, ValueError):
+            return
+        if alerts:
+            self.spawn(lambda: self.deliver(alerts))
+
+    def deliver(self, alerts):
+        for kind, detail in alerts:
+            for fn, args in ((self.log, (kind, detail)), (self.notify, ("browser-handler alert", detail))):
+                try:
+                    fn(*args)
+                except Exception:   # noqa: BLE001 (an alert must never break the icon)
+                    pass
 
 
 def cli_args(action, arg):

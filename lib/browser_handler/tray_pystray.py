@@ -277,7 +277,7 @@ def load_pystray(linux, env=os.environ, importer=_import_pystray):
 
 class Tray:
     def __init__(self, pystray):
-        self.pystray, self.poller, self.busy = pystray, menu.Poller(), False
+        self.pystray, self.poller, self.busy, self.watcher = pystray, menu.Poller(), False, menu.Watcher()
         self.icon = pystray.Icon(NAME, icon_image(None), tooltip(None), menu=pystray.Menu(self.items))
 
     def items(self):
@@ -298,7 +298,9 @@ class Tray:
         self.icon.update_menu()
 
     def tick(self):
-        if self.poller.update(read_status()):
+        state = read_status()
+        self.watcher.check(state)
+        if self.poller.update(state):
             self.redraw()
 
     def poll(self, icon):

@@ -2,7 +2,7 @@
 import json
 import os
 
-from .. import security
+from .. import security, watch
 from ..gate import Whitelist, split_key
 from .common import METHOD_RE, die, load_config, matches, say
 
@@ -26,6 +26,7 @@ def resume(args):
     cfg = load_config()
     if os.path.exists(cfg.paused):
         require_challenge("resume")
+    watch.mark_resume(cfg.state_dir)
     try:
         os.remove(cfg.paused)
     except FileNotFoundError:
