@@ -125,6 +125,14 @@ class Refused(Exception):
     pass
 
 
+class NoTranscript(Refused):
+    """Restartable session with no message yet: Claude Code writes the transcript at the first message."""
+    def __init__(self, target):
+        super().__init__("the session has no transcript yet (no message sent): send a message first, "
+                         "or pass --when-idle to restart after its first turn")
+        self.target = target
+
+
 def _target_ok(cfg, pid, source=None):
     """(shell pid, session id, transcript path) of a restartable live session; raises Refused otherwise."""
     if not procs.is_alive(pid, source=source):
@@ -137,8 +145,10 @@ def _target_ok(cfg, pid, source=None):
     if not SID_RE.fullmatch(sid):
         raise Refused("cannot find the session id of that Claude Code process")
     path = transcript_path(cfg, pid)
-    if not path or not os.path.isfile(path):
+    if not path:
         raise Refused("cannot find the session transcript")
+    if not os.path.isfile(path):
+        raise NoTranscript((shell, sid, path))
     return shell, sid, path
 
 
@@ -228,8 +238,14 @@ def restart_session(args, cfg=None, source=None, wait=WAIT, kill=os.kill, append
     if color and color not in PALETTE:
         _err(f"unknown color {color} (one of: {', '.join(PALETTE)})")
         return 1
+    first_turn = False
     try:
         shell, sid, path = _target_ok(cfg, pid, source=source)
+    except NoTranscript as e:
+        if not when_idle:
+            _err(str(e))
+            return 1
+        (shell, sid, path), first_turn = e.target, True
     except Refused as e:
         _err(str(e))
         return 1
@@ -237,7 +253,14 @@ def restart_session(args, cfg=None, source=None, wait=WAIT, kill=os.kill, append
     if not color:
         _err("no color to apply: the session has no browser instance with a color; pass --color")
         return 1
-    if when_idle and activity(cfg, pid) != "idle":
+    if first_turn:
+        # a transcript with only the color record is not resumable: wait for the Stop hook of the first turn
+        _atomic_write(_pending_file(cfg, pid), color + "\n")
+        # the first turn may have ended between the check and the write
+        if not (os.path.isfile(path) and activity(cfg, pid) == "idle" and take_pending(cfg, pid) is not None):
+            say(f"the Claude Code session will restart with color {color} after its first turn")
+            return 0
+    elif when_idle and activity(cfg, pid) != "idle":
         _atomic_write(_pending_file(cfg, pid), color + "\n")
         # the Stop hook may have run between the check and the write
         if activity(cfg, pid) != "idle" or take_pending(cfg, pid) is None:
