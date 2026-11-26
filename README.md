@@ -190,6 +190,14 @@ Instance = browser + profile. `start chrome` uses the `default` profile
   not appear in `/json/list` or in `Target.getTargets`; closing it or
   attaching to it gives an error). The menu bar shows the same name next to
   the instance and the session.
+- The window frame (tab strip and toolbar) takes the session's Claude Code
+  color at launch, as a Chrome theme written into the profile. A session
+  without `/color` gets a free color (one no other open session browser
+  uses), and tab 1 offers a button to copy the `/color <name>` command to
+  paste into the session, or shows "Synced with the session" when both match. Chrome cannot
+  change the theme while it runs: a later `/color` applies on the next
+  browser launch. Verified on Chrome 158 and Brave 158.1.100 (macOS) and
+  Chromium 156 (Ubuntu 24.04).
 - If `mcp-serve` cannot identify the agent, it uses the browser's default
   instance and notes it in `<instance>.mcp-serve.log`.
 - Named profiles (`chrome.admin`) stay the same: they are shared across
