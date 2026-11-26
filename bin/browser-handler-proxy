@@ -99,6 +99,8 @@ def browser_cmd(browser_bin, profile_dir, extra, pipe_flags, platform=None):
     args = [*pipe_flags, f"--user-data-dir={profile_dir}", "--no-first-run", "--no-default-browser-check"]
     if platform == "darwin":
         args.append("--use-mock-keychain")
+    elif platform.startswith("linux"):
+        args.append("--password-store=basic")  # no KDE Wallet / GNOME Keyring prompt for the isolated profile
     args += safe_extra(extra)
     m = FLATPAK_EXPORT_RE.search(browser_bin) if platform.startswith("linux") else None
     if m:
