@@ -39,7 +39,6 @@ TEXTS = {
     "title_bar": "Drag the circle to the gray circle",
     "title_final": "Click the button that says OK",
     "step": "Step {n} of 4",
-    "footer": "The circle returns to the center when you let go",
     "ok": "OK",
     "confirmed": "Confirmed",
     "denied": "Not confirmed",
@@ -327,7 +326,6 @@ class Flow:
         # Gray session: the knob is a clearly different gray from the target, no border
         knob = GRAY_KNOB[self.theme] if c == av.NO_COLOR else c
         sc.append(("oval", self.knob, TRACK_Y, KNOB_R, knob, "knob"))
-        sc.append(("text", W / 2, BOX_Y + BOX_H - 22, T("footer"), 12, False, t["muted"], "c"))
         return sc
 
     def _result_scene(self):

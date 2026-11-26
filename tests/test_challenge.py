@@ -431,7 +431,7 @@ def test_texts():
     assert ch.T("title_bar") == "Drag the circle to the gray circle"
     assert ch.T("title_final") == "Click the button that says OK"
     assert ch.T("window") == "Confirm it is you"
-    assert ch.T("footer") == "The circle returns to the center when you let go"
+    assert "footer" not in ch.TEXTS  # no caption under the bar
     assert ch.GREEN == "#30d158"
 
 
@@ -449,7 +449,6 @@ def test_scene_uses_the_approval_dialog_theme_tokens(theme):
     assert _by_tag(sc, "track")[0][6] == t["track"]
     texts = {it[3]: it[6] for it in sc if it[0] == "text"}
     assert texts[ch.T("title_bar")] == t["text"] and texts[ch.T("step", n=1)] == t["muted"]
-    assert texts[ch.T("footer")] == t["muted"]
 
 
 def test_unknown_theme_is_light():
