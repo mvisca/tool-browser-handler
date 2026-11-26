@@ -76,18 +76,18 @@ def test_title_vacio(mb):
 
 def test_title_varias_instancias(mb):
     s = state(instances=[inst("chrome", 9222), inst("chrome.admin", 9223)])
-    assert mb.title_for(s) == ("ladybug.fill", " :9222 :9223", False)
+    assert mb.title_for(s) == ("ladybug.fill", "", False)
 
 
 def test_title_incluye_otros(mb):
     s = state(others=[{"pid": 5, "addr": "127.0.0.1:9333", "name": "Chrome", "exposed": False}])
-    assert mb.title_for(s) == ("ladybug.fill", " :9333", False)
+    assert mb.title_for(s) == ("ladybug.fill", "", False)
 
 
 def test_title_pendientes(mb):
     s = state(instances=[inst("chrome", 9222, pending=["Page.navigate"]),
                          inst("brave", 9223, pending=["Input.dispatchKeyEvent", "Runtime.evaluate"])])
-    assert mb.title_for(s) == ("ladybug.fill", " :9222 :9223 ⏳3", False)
+    assert mb.title_for(s) == ("ladybug.fill", " ⏳3", False)
 
 
 def test_title_pausa(mb):
@@ -213,14 +213,14 @@ def test_menu_pestanas_de_la_instancia(mb):
 
 def test_menu_solo_sesiones_con_navegador(mb):
     """Only instances at the top: with their session name (and color) or, with no live session, their name.
-    Sessions without a browser aren't listed; the project is omitted if the name already contains it; truncated to LABEL_MAX."""
+    Sessions without a browser aren't listed; no project folder next to the name; truncated to LABEL_MAX."""
     s = state(instances=[dict(inst("brave.s42", 9226)), inst("brave.s7", 9228), inst("brave.s44", 9227)],
               sessions=[{"id": "y", "pid": 43, "cwd": "/tmp/otro", "name": "web"},
                         {"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": "green"},
                         {"id": "z", "pid": 44, "cwd": "/tmp/tool-browser-handler", "name": "tool-browser-handler-2a-con-un-nombre-largo"}])
     items = mb.menu_model(s)
     t = titles(items)
-    assert t[:3] == ["● api · proj · :9226 · 1 tab", "brave.s7 · :9228 · 1 tab",
+    assert t[:3] == ["● api · :9226 · 1 tab", "brave.s7 · :9228 · 1 tab",
                      "tool-browser-handler-2a-con… · :9227 · 1 tab"]
     assert items[0]["color"] == "green" and items[0]["sub"][-1]["title"] == "Stop"
     assert not any("web" in x for x in t)
@@ -231,7 +231,7 @@ def test_menu_dot_only_real_session_color(mb):
     s = state(instances=[dict(inst("brave.s42", 9226), color="", frame_color="orange")],
               sessions=[{"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": ""}])
     items = mb.menu_model(s)
-    assert titles(items)[0] == "api · proj · :9226 · 1 tab" and not items[0]["color"]
+    assert titles(items)[0] == "api · :9226 · 1 tab" and not items[0]["color"]
 
 
 def test_menu_ver_acciones_y_log(mb, state_dir):
@@ -263,7 +263,7 @@ def test_menu_nombre_de_sesion(mb):
     s = state(instances=[i], sessions=[{"id": "x", "pid": 42, "agent": "claude", "cwd": "/tmp/proj",
                                         "name": "Browser-handler"}])
     t = titles(mb.menu_model(s))
-    assert t[0] == "Browser-handler · proj · :9226 · 1 tab"
+    assert t[0] == "Browser-handler · :9226 · 1 tab"
 
 
 # --- frontends
@@ -302,8 +302,8 @@ def test_frontends_mismo_modelo(mb, appkit, pyst, s, busy):
 
 def test_pystray_punto_de_color(mb, appkit, pyst):
     model = mb.menu_model(state(**SAMPLE))
-    assert pyst.render(model, emoji=True)[0][0] == "🟢 api · proj · :9226 · 1 tab · 1 pending"
-    assert appkit.render(model)[0][0] == "● api · proj · :9226 · 1 tab · 1 pending"
+    assert pyst.render(model, emoji=True)[0][0] == "🟢 api · :9226 · 1 tab · 1 pending"
+    assert appkit.render(model)[0][0] == "● api · :9226 · 1 tab · 1 pending"
     assert pyst.label(mb.item("● x", color="magenta"), emoji=True) == "● x"
     assert {pyst.label(mb.item("● x", color=c), emoji=True)[0]
             for c in ("red", "orange", "yellow", "green", "blue", "purple")} == set("🔴🟠🟡🟢🔵🟣")
@@ -312,7 +312,7 @@ def test_pystray_punto_de_color(mb, appkit, pyst):
 def test_pystray_sin_fuente_emoji_sin_punto(mb, pyst):
     """Without a color emoji font GTK draws a box: no dot at all (not a plain ●, menus cannot color it)."""
     model = mb.menu_model(state(**SAMPLE))
-    assert pyst.render(model, emoji=False)[0][0] == "api · proj · :9226 · 1 tab · 1 pending"
+    assert pyst.render(model, emoji=False)[0][0] == "api · :9226 · 1 tab · 1 pending"
     assert pyst.label(mb.item("● x", color="magenta"), emoji=False) == "x"
     assert pyst.label(mb.item("● x"), emoji=False) == "● x"   # no color: title untouched
 
@@ -335,9 +335,9 @@ def test_pystray_detecta_fuente_emoji(pyst):
 def test_pystray_tooltip(pyst):
     assert pyst.tooltip(None) == "browser-handler · state unreadable"
     assert pyst.tooltip(state()) == "browser-handler · no browser open"
-    assert pyst.tooltip(state(instances=[inst("chrome", 9222)])) == "browser-handler · :9222"
+    assert pyst.tooltip(state(instances=[inst("chrome", 9222)])) == "browser-handler · 1 browser open"
     t = pyst.tooltip(state(paused=True, instances=[inst("chrome", 9222, pending=["Page.navigate"])]))
-    assert t == "browser-handler · PAUSED · :9222 · 1 awaiting approval"
+    assert t == "browser-handler · PAUSED · 1 browser open · 1 awaiting approval"
     assert pyst.tooltip(state(exposed=True)).startswith("browser-handler · EXPOSED")
 
 
@@ -528,3 +528,8 @@ def test_frontends_call_the_watcher_each_poll(appkit, pyst):
     import inspect
     assert "watcher" in inspect.getsource(pyst.Tray.tick)
     assert "watcher" in inspect.getsource(appkit).split("def tick_")[1].split("def ")[0]
+
+
+def test_session_row_falls_back_to_folder_without_name(mb):
+    s = state(instances=[inst("brave.s42", 9226)], sessions=[{"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": ""}])
+    assert titles(mb.menu_model(s))[0] == "proj · :9226 · 1 tab"

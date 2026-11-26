@@ -1,6 +1,6 @@
 """Pure model of the tray icon, shared by the AppKit (macOS) and pystray (Linux, Windows) frontends.
 
-Bar:    dimmed icon = no debugging port open · icon + " :9222 :9223" = active instances (ports)
+Bar:    dimmed icon = no debugging port open · plain icon = active instances (no text)
         " ⏳N" = N commands awaiting approval · pause + " PAUSED" = human in control
         triangle + "EXPOSED" = some browser listens outside loopback (ours or foreign; top priority)
 Menu:   one row per instance (tabs + Stop submenu), other browsers with an open port, Pause / Resume
@@ -205,8 +205,7 @@ def title_for(s):
     if s.get("paused"):
         return "pause.circle.fill", " PAUSED" + wait, False
     if active:
-        ports = [str(i["port"]) for i in insts] + [o["addr"].rpartition(":")[2] for o in others]
-        return "ladybug.fill", " :" + " :".join(dict.fromkeys(ports)) + wait, False
+        return "ladybug.fill", wait, False
     return "ladybug", "", True
 
 
@@ -245,10 +244,8 @@ def clip(t, n):
 
 
 def session_title(x, i):
-    """Session with a browser: name (and project if the name doesn't contain it), port and tabs."""
-    project = Path(x["cwd"]).name or x["cwd"]
-    name = x.get("name") or project
-    label = name if project in name else f"{name} · {project}"
+    """Session with a browser: its name (the project folder only when it has none), port and tabs."""
+    label = x.get("name") or Path(x["cwd"]).name or x["cwd"]
     return with_pending(f"{dot(x.get('color'))}{clip(label, LABEL_MAX)} · :{i['port']} · {plural(i['tabs'], 'tab')}", i)
 
 
