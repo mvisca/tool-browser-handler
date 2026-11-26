@@ -69,6 +69,8 @@ def test_comando_nunca_abre_puerto_cdp(platform):
     assert cmd[:2] == ["/b/chrome", "--remote-debugging-pipe"] and "--x" in cmd and "--user-data-dir=/p" in cmd
     assert not [a for a in cmd if a.startswith(mod.PORT_FLAGS)]
     assert ("--use-mock-keychain" in cmd) == (platform == "darwin")
+    # Linux: no KDE Wallet / GNOME Keyring prompt for the isolated profile
+    assert ("--password-store=basic" in cmd) == (platform == "linux")
 
 
 @pytest.mark.parametrize("path", ["/var/lib/flatpak/exports/bin/com.google.Chrome",
