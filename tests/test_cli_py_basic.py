@@ -102,3 +102,35 @@ def test_actions_and_log(cfg, capsys):
         f.write("a\nb\nc\n")
     instances.show_log(["2"])
     assert capsys.readouterr().out == "b\nc\n"
+
+
+def test_auto_choose_records_recommended_and_notices_once(cfg, monkeypatch):
+    # No choice yet: the recommended one (installed, not the usual one) becomes the default, as `use` would
+    assert instances.auto_choose(cfg) == "brave"
+    assert open(cfg.default_file).read().strip() == "brave"
+    assert instances.default_browser(cfg) == "brave"
+    notice = instances.take_pick_notice(cfg)
+    assert "picked brave as the development browser" in notice
+    assert "/browser-handler:use <browser>" in notice and "installed: chrome, brave" in notice
+    assert instances.take_pick_notice(cfg) == ""  # only once
+    # Already chosen: nothing changes, no new notice
+    assert instances.auto_choose(cfg) == "brave"
+    assert instances.take_pick_notice(cfg) == ""
+
+
+def test_auto_choose_without_browsers_or_with_forced_missing_one(cfg, monkeypatch):
+    monkeypatch.setenv("BROWSER_HANDLER_INSTALLED", "")
+    assert instances.auto_choose(cfg) is None
+    assert not os.path.exists(cfg.default_file)
+    assert "/browser-handler:use" in instances.choose_msg(cfg)
+    monkeypatch.setenv("BROWSER_HANDLER_INSTALLED", "chrome brave")
+    monkeypatch.setenv("BROWSER_HANDLER", "chromium")  # forced by env, not installed: not overridden
+    assert instances.auto_choose(cfg) is None
+    assert instances.take_pick_notice(cfg) == ""
+
+
+def test_use_clears_pending_pick_notice(cfg, capsys):
+    instances.auto_choose(cfg)
+    instances.use(["chrome"])
+    assert instances.take_pick_notice(cfg) == ""
+    assert open(cfg.default_file).read().strip() == "chrome"

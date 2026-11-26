@@ -171,7 +171,7 @@ def mcp_serve(args):
         die(f"invalid instance: {inst}")
     cfg = load_config()
     os.makedirs(cfg.state_dir, exist_ok=True)
-    from .instances import choose_msg, default_browser, instance_line
+    from .instances import auto_choose, choose_msg, default_browser, instance_line, picked_msg
     from .sessions import gc_sessions
     with contextlib.suppress(Exception):
         gc_sessions(cfg)
@@ -179,9 +179,13 @@ def mcp_serve(args):
     if not inst:
         name = default_browser(cfg)
         if not name:
-            msg = choose_msg(cfg)
+            # first run (plugin-only install): take the recommended one; the next hook line tells the agent
+            name = auto_choose(cfg)
+            msg = picked_msg(cfg, name) if name else choose_msg(cfg)
             _append(os.path.join(cfg.state_dir, "mcp-serve.log"), msg)
-            die(msg)
+            if not name:
+                die(msg)
+            say(msg)
         found = procs.agent_pid(os.getppid(), root=True, sessions_dir=cfg.claude_sessions)
         if found:
             apid = found[0]

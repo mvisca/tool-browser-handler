@@ -61,6 +61,31 @@ def test_arranca_en_segundo_plano_y_exec_npx(cli):
     assert "agent not identified" in (cli.state / "chrome.mcp-serve.log").read_text()
 
 
+def test_without_a_choice_picks_the_recommended_browser(cli):
+    # Plugin-only first run: nothing chosen, several installed -> recommended one, recorded and logged
+    cli.env.pop("BROWSER_HANDLER")
+    cli.env.update(BROWSER_HANDLER_INSTALLED="chrome brave", BROWSER_HANDLER_HABITUAL="chrome")
+    r = cli.run("mcp-serve")
+    assert r.returncode == 0, r.stderr
+    assert r.stdout == ""
+    assert (cli.state / "browser").read_text().strip() == "brave"
+    assert cli.npx_calls() == [url(cli.base + 1)]
+    assert cli.wait_instance("brave") is not None
+    log = (cli.state / "mcp-serve.log").read_text()
+    assert "picked brave as the development browser" in log and "/browser-handler:use" in log
+    assert "picked brave" in r.stderr
+    assert (cli.state / "browser-picked").exists()  # the next hook line tells the agent
+
+
+def test_without_any_browser_fails_naming_what_to_install(cli):
+    cli.env.pop("BROWSER_HANDLER")
+    cli.env["BROWSER_HANDLER_INSTALLED"] = ""
+    r = cli.run("mcp-serve")
+    assert r.returncode != 0 and r.stdout == ""
+    assert "no Chromium-based browser installed (Chrome, Brave or Chromium)" in r.stderr
+    assert cli.npx_calls() == []
+
+
 def test_version_sobreescribible(cli):
     cli.env["BROWSER_HANDLER_MCP_VERSION"] = "9.9.9"
     cli.run("start", check=True)
