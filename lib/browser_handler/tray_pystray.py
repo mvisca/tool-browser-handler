@@ -59,7 +59,7 @@ def render(items, emoji=None):
 
 
 def tooltip(state):
-    """GTK trays show no text next to the icon: name, state, ports and pending approvals go here."""
+    """GTK trays show no text next to the icon: name, state, open browsers and pending approvals go here."""
     if state is None:
         return f"{NAME} · state unreadable"
     parts = [NAME]
@@ -67,9 +67,8 @@ def tooltip(state):
         parts.append("EXPOSED: a browser listens outside 127.0.0.1")
     if state.get("paused"):
         parts.append("PAUSED")
-    ports = [str(i["port"]) for i in state.get("instances", [])] + \
-        [o["addr"].rpartition(":")[2] for o in state.get("others", [])]
-    parts.append(" ".join(":" + p for p in dict.fromkeys(ports)) if ports else "no browser open")
+    n_open = len(state.get("instances", [])) + len(state.get("others", []))
+    parts.append(menu.plural(n_open, "browser") + " open" if n_open else "no browser open")
     n = menu.pending_count(state)
     if n:
         parts.append(f"{n} awaiting approval")
