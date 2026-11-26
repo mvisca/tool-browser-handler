@@ -14,7 +14,9 @@ Before closing on ok, wrong, injected or timeout the window shows a result scree
 The ring and the OK text are drawn on a canvas, never as widget text. `guard.accept_click(event)` (see
 inputguard) vetoes a release or final click without a real mouse event: "injected".
 
-All drawing comes from `Flow.scene()` (a display list), so the logic is testable without a toolkit.
+All drawing comes from `Flow.scene()` (a display list), so the logic is testable without a toolkit. The look
+follows the approval dialog (osl.approval_view): its light/dark tokens, a 6 px strip and a header dot + name in
+the color of the session that asked (gray and no name without one); the target ring stays green.
 
 - macOS: AppKit (custom NSView). Windows and Linux: tkinter Canvas. No GUI, or a Tk that cannot draw: "cancel".
 """
@@ -24,8 +26,10 @@ import secrets
 import time
 import types
 
+from browser_handler.osl import approval_view as av
 from browser_handler.osl import platform_key
-from browser_handler.osl.dialog import countdown_text
+from browser_handler.osl.appearance import appearance
+from browser_handler.osl.dialog import _ns_font, _tk_families, _tk_font_spec, countdown_text
 
 TEXTS = {
     "window": "Confirm it is you",
@@ -47,12 +51,14 @@ def T(key, **kw):
     return TEXTS[key].format(**kw) if kw else TEXTS[key]
 
 
-BG, PANEL, TRACK, TEXT, MUTED = "#1c1c1e", "#2c2c2e", "#48484a", "#f5f5f7", "#98989d"
-BLUE, GREEN, ORANGE, BOX_FILL, BTN_FILL, GRAY = "#0a84ff", "#30d158", "#ff9f0a", "#242427", "#3a3a3d", "#48484a"
-FONT = "Helvetica Neue"
+GREEN, ORANGE = "#30d158", "#ff9f0a"
 
-W, H = 520, 300
-BOX_X, BOX_Y, BOX_W, BOX_H = 24, 84, 472, 170
+W, H = 520, 326
+MARGIN, STRIP = 24, 6
+HEADER_Y = STRIP + 20                     # center of the session dot + name row
+NAME_X = MARGIN + 2 * av.DOT_R + 8
+TITLE_Y, STEP_Y, NOTICE_Y = HEADER_Y + 30, HEADER_Y + 54, HEADER_Y + 72
+BOX_X, BOX_Y, BOX_W, BOX_H = MARGIN, HEADER_Y + 84, 472, 170
 BTN_W, BTN_H, BTN_R = 104, 56, 8
 X0, X1 = 72, 448
 STEP = (X1 - X0) / 9
@@ -200,9 +206,13 @@ class Field:
 class Flow:
     """UI-independent state: bar rounds, final step, deadlines, verdict and the display list."""
 
-    def __init__(self, rng=None, clock=time.monotonic, secs=60, guard=None, zones=None, notice=None):
+    def __init__(self, rng=None, clock=time.monotonic, secs=60, guard=None, zones=None, notice=None,
+                 theme="light", session=None, color=None):
         self.rng = rng or secrets.SystemRandom()
         self.clock, self.guard, self.notice = clock, guard, notice
+        self.t = av.THEMES.get(theme, av.THEMES["light"])
+        self.session = session or ""
+        self.color = av.session_color({"color": color})
         self.zones = list(zones) if zones else pick_zones(self.rng)
         self.step = 0
         self.knob = knob_x(0)
@@ -275,51 +285,71 @@ class Flow:
         return "timeout" if now >= end else None
 
     # drawing
+    def _frame(self):
+        """Background, strip and the session header, shared by every screen."""
+        t, c = self.t, self.color
+        sc = [("rrect", 0, 0, W, H, 0, t["bg"], "bg"),
+              ("rrect", 0, 0, W, STRIP, 0, c, "strip"),
+              ("oval", MARGIN + av.DOT_R, HEADER_Y, av.DOT_R, c, "session_dot")]
+        if self.session:
+            name = av.clip(self.session, W - MARGIN - NAME_X, 12, True)
+            sc.append(("text", NAME_X, HEADER_Y, name, 12, True, t["text"], "w", "session"))
+        return sc
+
     def scene(self):
         if self.result is not None:
             return self._result_scene()
+        t, c = self.t, self.color
         final = self.step == 3
-        sc = [("text", 24, 30, T("title_final" if final else "title_bar"), 20, True, TEXT, "w"),
-              ("text", 24, 54, T("step", n=self.step + 1), 13, False, MUTED, "w")]
+        sc = self._frame() + [
+            ("text", MARGIN, TITLE_Y, T("title_final" if final else "title_bar"), 20, True, t["text"], "w"),
+            ("text", MARGIN, STEP_Y, T("step", n=self.step + 1), 13, False, t["muted"], "w")]
         if self.notice:
-            sc.append(("text", 24, 72, notice_text(self.notice), 11, False, ORANGE, "w"))
+            sc.append(("text", MARGIN, NOTICE_Y, notice_text(self.notice), 11, False, t["level_fg"], "w"))
         for i in range(3):
-            color = GREEN if i < self.step else BLUE if i == self.step else GRAY
-            sc.append(("oval", W - 24 - DOT_R - (2 - i) * 18, 30, DOT_R, color, "dot"))
+            sc.append(("oval", W - MARGIN - DOT_R - (2 - i) * 18, TITLE_Y, DOT_R, c if i <= self.step else t["chip"],
+                       "dot"))
         if final:
             return sc + self._final_scene()
-        sc.append(("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, PANEL, "panel"))
-        sc.append(("rrect", X0, TRACK_Y - TRACK_H / 2, X1 - X0, TRACK_H, TRACK_H / 2, TRACK, "track"))
-        sc += [("tick", knob_x(p), TRACK_Y + 14, TRACK_Y + 22, MUTED) for p in range(10)]
+        sc.append(("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, t["panel"], "panel"))
+        sc.append(("rrect", X0, TRACK_Y - TRACK_H / 2, X1 - X0, TRACK_H, TRACK_H / 2, t["track"], "track"))
+        sc += [("tick", knob_x(p), TRACK_Y + 14, TRACK_Y + 22, t["muted"]) for p in range(10)]
         sc.append(("ring", knob_x(self.zones[self.step]), TRACK_Y, KNOB_R, GREEN, RING_W))
-        sc.append(("oval", self.knob, TRACK_Y, KNOB_R, BLUE, "knob"))
-        sc.append(("text", W / 2, BOX_Y + BOX_H - 22, T("footer"), 12, False, MUTED, "c"))
+        sc.append(("oval", self.knob, TRACK_Y, KNOB_R, c, "knob"))
+        sc.append(("text", W / 2, BOX_Y + BOX_H - 22, T("footer"), 12, False, t["muted"], "c"))
         return sc
 
     def _result_scene(self):
+        t = self.t
         ok = self.result == "ok"
-        sc = [("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, PANEL, "panel"),
-              ("oval", W / 2, BOX_Y + 52, 26, GREEN if ok else ORANGE, "badge"),
-              ("text", W / 2, BOX_Y + 100, T("confirmed" if ok else "denied"), 22, True, TEXT, "c")]
+        sc = self._frame() + [
+            ("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, t["panel"], "panel"),
+            ("oval", W / 2, BOX_Y + 52, 26, GREEN if ok else ORANGE, "badge"),
+            ("text", W / 2, BOX_Y + 100, T("confirmed" if ok else "denied"), 22, True, t["text"], "c")]
         if not ok:
-            sc.append(("text", W / 2, BOX_Y + 132, T("reason_" + self.result), 13, False, MUTED, "c"))
+            sc.append(("text", W / 2, BOX_Y + 132, T("reason_" + self.result), 13, False, t["muted"], "c"))
         return sc
 
     def _final_scene(self):
-        t = self.clock() - self.final_t0
-        sc = [("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, BOX_FILL, "box")]
+        t = self.t
+        now = self.clock() - self.final_t0
+        sc = [("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, t["panel"], "box")]
         for b in self.field.balls:
-            sc.append(("rrect", BOX_X + b.x, BOX_Y + b.y, BTN_W, BTN_H, BTN_R, BTN_FILL, "button"))
-        if self.schedule.visible(t):
+            # All three drawn the same, like the dialog's secondary buttons (border, then the fill inside it);
+            # filled with the window background so they stand out from the box
+            x, y = BOX_X + b.x, BOX_Y + b.y
+            sc.append(("rrect", x, y, BTN_W, BTN_H, BTN_R, t["button_border"], "button_border"))
+            sc.append(("rrect", x + 1, y + 1, BTN_W - 2, BTN_H - 2, BTN_R - 1, t["bg"], "button"))
+        if self.schedule.visible(now):
             b = self.field.balls[self.real]
-            sc.append(("text", BOX_X + b.x + BTN_W / 2, BOX_Y + b.y + BTN_H / 2, T("ok"), 22, True, "#ffffff", "c"))
+            sc.append(("text", BOX_X + b.x + BTN_W / 2, BOX_Y + b.y + BTN_H / 2, T("ok"), 22, True, t["text"], "c"))
         y = BOX_Y + BOX_H + 14
         left = max(0.0, self.final_deadline() - self.clock())
         frac = left / FINAL_SECS
-        sc.append(("rrect", BOX_X, y, BOX_W, 8, 4, PANEL, "timetrack"))
+        sc.append(("rrect", BOX_X, y, BOX_W, 8, 4, t["track"], "timetrack"))
         if frac > 0:
             w = max(8.0, BOX_W * frac)
-            sc.append(("rrect", BOX_X, y, w, 8, 4, ORANGE if frac < 0.25 else BLUE, "timebar"))
+            sc.append(("rrect", BOX_X, y, w, 8, 4, ORANGE if frac < 0.25 else self.color, "timebar"))
         return sc
 
 
@@ -341,7 +371,7 @@ def _tk_rrect(c, x, y, w, h, r, fill):
     c.create_rectangle(x, y + r, x + w, y + h - r, fill=fill, outline="")
 
 
-def _tk_draw(c, scene):
+def _tk_draw(c, scene, families=("Helvetica", "Courier")):
     c.delete("all")
     for it in scene:
         kind = it[0]
@@ -356,21 +386,26 @@ def _tk_draw(c, scene):
         elif kind == "tick":
             c.create_line(it[1], it[2], it[1], it[3], fill=it[4], width=2)
         elif kind == "text":
-            _, x, y, s, size, bold, color, anchor = it
-            font = (FONT, -round(size * 4 / 3)) + (("bold",) if bold else ())
-            c.create_text(x, y, text=s, fill=color, font=font, anchor=anchor)
+            x, y, s, size, bold, color, anchor = it[1:8]
+            c.create_text(x, y, text=s, fill=color, font=_tk_font_spec(families, size, bold, "sans"),
+                          anchor="center" if anchor == "c" else anchor)
 
 
-def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, clock=None, rng=None):
+def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, clock=None, rng=None,
+       theme="light", session=None, color=None):
     try:
         if tkmod is None:
             import tkinter as tkmod
+            import tkinter.font  # noqa: F401
         if not can_draw(tkmod, platform):
             return "cancel"
         root = tkmod.Tk()
     except Exception:
         return "cancel"
-    flow = Flow(rng=rng, clock=clock or time.monotonic, secs=secs, guard=guard, notice=notice)
+    flow = Flow(rng=rng, clock=clock or time.monotonic, secs=secs, guard=guard, notice=notice, theme=theme,
+                session=session, color=color)
+    t = flow.t
+    families = _tk_families(getattr(tkmod, "font", None), root)
     result = []
 
     def finish(r):
@@ -381,11 +416,13 @@ def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, c
     try:
         root.title(T("window"))
         root.resizable(False, False)
-        root.configure(bg=BG)
+        root.configure(bg=t["bg"])
         root.attributes("-topmost", True)
-        canvas = tkmod.Canvas(root, width=W, height=H, bg=BG, highlightthickness=0)
+        canvas = tkmod.Canvas(root, width=W, height=H, bg=t["bg"], highlightthickness=0)
         canvas.pack()
-        tkmod.Button(root, text=T("cancel"), command=lambda: finish("cancel")).pack(anchor="e", padx=24, pady=(0, 12))
+        tkmod.Button(root, text=T("cancel"), command=lambda: finish("cancel"), bg=t["button"], fg=t["text"],
+                     activebackground=t["button_border"], activeforeground=t["text"], highlightbackground=t["bg"],
+                     relief="flat").pack(anchor="e", padx=MARGIN, pady=(0, 12))
 
         def verdict(r):
             if r:
@@ -410,10 +447,10 @@ def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, c
                 r = flow.conclude(r)
                 if r:
                     return finish(r)
-            _tk_draw(canvas, flow.scene())
+            _tk_draw(canvas, flow.scene(), families)
             root.after(16, frame)
 
-        _tk_draw(canvas, flow.scene())
+        _tk_draw(canvas, flow.scene(), families)
         root.after(16, frame)
         root.bell()
         root.lift()
@@ -427,7 +464,7 @@ def tk(head, detail, secs, guard=None, notice=None, tkmod=None, platform=None, c
 # --- macOS (AppKit) ---
 
 _APPKIT_NAMES = ("NSApplication", "NSEvent", "NSWindow", "NSView", "NSColor", "NSBezierPath", "NSFont",
-                 "NSString", "NSTimer", "NSRunLoop", "NSObject", "NSMakeRect", "NSMakePoint",
+                 "NSString", "NSTimer", "NSRunLoop", "NSObject", "NSAppearance", "NSMakeRect", "NSMakePoint",
                  "NSModalPanelRunLoopMode", "NSKeyDownMask")
 
 
@@ -468,20 +505,19 @@ def _ak_draw(ak, scene):
             _ns_color(ak, it[4]).set()
             path.stroke()
         elif kind == "text":
-            _, x, y, s, size, bold, color, anchor = it
-            font = ak.NSFont.fontWithName_size_(FONT, size) or ak.NSFont.systemFontOfSize_(size)
-            if bold:
-                font = ak.NSFont.boldSystemFontOfSize_(size)
-            attrs = {"NSFont": font, "NSColor": _ns_color(ak, color)}
+            x, y, s, size, bold, color, anchor = it[1:8]
+            attrs = {"NSFont": _ns_font(ak, size, bold, "sans"), "NSColor": _ns_color(ak, color)}
             string = ak.NSString.stringWithString_(s)
             sz = string.sizeWithAttributes_(attrs)
             left = x - sz.width / 2 if anchor == "c" else x
             string.drawAtPoint_withAttributes_(ak.NSMakePoint(left, y - sz.height / 2), attrs)
 
 
-def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng=None):
+def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng=None, theme="light",
+           session=None, color=None):
     ak = ak or _load_appkit()
-    flow = Flow(rng=rng, clock=clock or time.monotonic, secs=secs, guard=guard, notice=notice)
+    flow = Flow(rng=rng, clock=clock or time.monotonic, secs=secs, guard=guard, notice=notice, theme=theme,
+                session=session, color=color)
     verdict = []
     app = ak.NSApplication.sharedApplication()
     app.setActivationPolicy_(1)  # accessory
@@ -502,8 +538,6 @@ def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng
             return True
 
         def drawRect_(self, rect):
-            _ns_color(ak, BG).set()
-            ak.NSBezierPath.fillRect_(rect)
             _ak_draw(ak, flow.scene())
 
         def bhPoint_(self, event):
@@ -535,6 +569,9 @@ def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng
     window = ak.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
         ak.NSMakeRect(0, 0, W, H), 1 | 2, 2, False)  # titled, closable, buffered
     window.setTitle_(T("window"))
+    if getattr(ak, "NSAppearance", None) is not None:
+        window.setAppearance_(ak.NSAppearance.appearanceNamed_(
+            "NSAppearanceNameDarkAqua" if flow.t is av.THEMES["dark"] else "NSAppearanceNameAqua"))
     window.setContentView_(view)
     window.setDelegate_(target)
     window.setLevel_(3)
@@ -562,12 +599,15 @@ def appkit(head, detail, secs, guard=None, notice=None, ak=None, clock=None, rng
 
 # --- Selection ---
 
-def ask(headline, detail, secs, guard=None, notice=None, platform=None, tkmod=None, clock=None, rng=None):
-    """Run the challenge on this OS; no GUI (or no tkinter / PyObjC) is "cancel"."""
+def ask(headline, detail, secs, guard=None, notice=None, platform=None, tkmod=None, clock=None, rng=None,
+        theme=None, session=None, color=None):
+    """Run the challenge on this OS; no GUI (or no tkinter / PyObjC) is "cancel". `theme` defaults to the OS
+    light/dark preference; `session`/`color` name who asked (none: gray, no name)."""
     try:
+        look = {"theme": theme or appearance(platform), "session": session, "color": color}
         if platform_key(platform) == "darwin":
-            return appkit(headline, detail, secs, guard=guard, notice=notice, clock=clock, rng=rng)
+            return appkit(headline, detail, secs, guard=guard, notice=notice, clock=clock, rng=rng, **look)
         return tk(headline, detail, secs, guard=guard, notice=notice, tkmod=tkmod, platform=platform,
-                  clock=clock, rng=rng)
+                  clock=clock, rng=rng, **look)
     except Exception:
         return "cancel"

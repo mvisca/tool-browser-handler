@@ -4,7 +4,13 @@ from unittest import mock
 
 import pytest
 
+from browser_handler.osl import approval_view as av
 from browser_handler.osl import challenge as ch
+
+
+@pytest.fixture(autouse=True)
+def _fixed_appearance(monkeypatch):
+    monkeypatch.setenv("BROWSER_HANDLER_APPEARANCE", "light")
 
 
 class Clock:
@@ -356,31 +362,147 @@ def test_scene_bar_has_no_text_labels_on_bar_and_green_ring_below_knob():
     assert cx == ch.knob_x(f.zones[0]) and r == ch.KNOB_R == 22 and color == ch.GREEN and width == 3
 
 
-def test_scene_progress_dots_colors():
-    f, _ = make_flow()
-    dots = lambda: [it[4] for it in f.scene() if it[0] == "oval" and it[3] == ch.DOT_R]
-    assert dots() == [ch.BLUE, ch.GRAY, ch.GRAY]
+def test_scene_progress_dots_use_the_session_color():
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), theme="light", color=av.PALETTE["purple"])
+    dots = lambda: [it[4] for it in f.scene() if it[0] == "oval" and it[5] == "dot"]
+    purple, pending = av.PALETTE["purple"], av.THEMES["light"]["chip"]
+    assert dots() == [purple, pending, pending]
     drag_to(f, f.zones[0])
-    assert dots() == [ch.GREEN, ch.BLUE, ch.GRAY]
+    assert dots() == [purple, purple, pending]
 
 
-def test_scene_time_bar_turns_orange_under_25_percent():
-    f, clock = start_final()
+def test_scene_time_bar_session_color_then_orange_under_25_percent():
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), theme="dark", color=av.PALETTE["pink"])
+    clock = f.clock
+    play_bars(f)
     bar = lambda: next(it for it in f.scene() if it[0] == "rrect" and it[7] == "timebar")
     clock.t = f.final_t0 + 1
     f.tick(clock())
-    assert bar()[6] == ch.BLUE
+    assert bar()[6] == av.PALETTE["pink"]
     clock.t = f.final_t0 + ch.FINAL_SECS * 0.8
     f.tick(clock())
     assert bar()[6] == ch.ORANGE
 
 
-def test_palette_and_texts():
-    assert (ch.BG, ch.PANEL, ch.TRACK, ch.BLUE, ch.GREEN) == ("#1c1c1e", "#2c2c2e", "#48484a", "#0a84ff", "#30d158")
+def test_texts_unchanged():
     assert ch.T("title_bar") == "Drag the knob to the green ring"
     assert ch.T("title_final") == "Click the button that says OK"
     assert ch.T("window") == "Confirm it is you"
     assert ch.T("footer") == "The knob returns to zero when you let go"
+    assert ch.GREEN == "#30d158"
+
+
+def _by_tag(sc, tag):
+    return [it for it in sc if it[-1] == tag or (it[0] == "rrect" and it[7] == tag)]
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_scene_uses_the_approval_dialog_theme_tokens(theme):
+    t = av.THEMES[theme]
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), theme=theme)
+    sc = f.scene()
+    assert sc[0][0] == "rrect" and sc[0][7] == "bg" and sc[0][6] == t["bg"] and sc[0][3:5] == (ch.W, ch.H)
+    assert _by_tag(sc, "panel")[0][6] == t["panel"]
+    assert _by_tag(sc, "track")[0][6] == t["track"]
+    assert {it[4] for it in sc if it[0] == "tick"} == {t["muted"]}
+    texts = {it[3]: it[6] for it in sc if it[0] == "text"}
+    assert texts[ch.T("title_bar")] == t["text"] and texts[ch.T("step", n=1)] == t["muted"]
+    assert texts[ch.T("footer")] == t["muted"]
+
+
+def test_unknown_theme_is_light():
+    assert ch.Flow(rng=random.Random(1), clock=Clock(), theme="sepia").scene()[0][6] == av.THEMES["light"]["bg"]
+
+
+def test_scene_strip_dot_name_and_knob_in_the_session_color():
+    blue = av.PALETTE["blue"]
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), theme="dark", session="api-refactor", color=blue)
+    sc = f.scene()
+    strip = _by_tag(sc, "strip")[0]
+    assert strip[1:6] == (0, 0, ch.W, ch.STRIP, 0) and strip[6] == blue and ch.STRIP == 6
+    dot = _by_tag(sc, "session_dot")[0]
+    assert dot[4] == blue and dot[3] == av.DOT_R
+    name = _by_tag(sc, "session")[0]
+    assert name[3] == "api-refactor" and name[5] is True and name[6] == av.THEMES["dark"]["text"]
+    assert name[2] == dot[2]  # same row
+    assert _by_tag(sc, "knob")[0][4] == blue
+    ring = next(it for it in sc if it[0] == "ring")
+    assert ring[4] == ch.GREEN  # the target cue stays green
+
+
+def test_scene_without_session_is_gray_and_nameless():
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), theme="light")
+    sc = f.scene()
+    assert _by_tag(sc, "strip")[0][6] == av.NO_COLOR
+    assert _by_tag(sc, "session_dot")[0][4] == av.NO_COLOR
+    assert _by_tag(sc, "knob")[0][4] == av.NO_COLOR
+    assert not _by_tag(sc, "session")
+
+
+def test_scene_rejects_a_color_outside_the_palette():
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), session="s", color="#123456")
+    assert _by_tag(f.scene(), "strip")[0][6] == av.NO_COLOR
+
+
+def test_long_session_name_is_clipped():
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), session="x" * 300, color=av.PALETTE["red"])
+    name = _by_tag(f.scene(), "session")[0][3]
+    assert name.endswith(av.ELLIPSIS) and ch.NAME_X + av.measure(name, 12, True) <= ch.W - ch.MARGIN
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_final_buttons_are_identical_and_styled_like_the_dialog_buttons(theme):
+    t = av.THEMES[theme]
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), theme=theme, color=av.PALETTE["red"])
+    play_bars(f)
+    sc = f.scene()
+    borders, fills = _by_tag(sc, "button_border"), _by_tag(sc, "button")
+    assert len(borders) == len(fills) == 3
+    assert {(it[3], it[4], it[5], it[6]) for it in borders} == {(ch.BTN_W, ch.BTN_H, ch.BTN_R, t["button_border"])}
+    assert {(it[3], it[4], it[6]) for it in fills} == {(ch.BTN_W - 2, ch.BTN_H - 2, t["bg"])}
+    assert _by_tag(sc, "box")[0][6] == t["panel"]
+    assert _by_tag(sc, "timetrack")[0][6] == t["track"]
+
+
+def test_ok_text_uses_the_theme_text_color():
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), theme="light")
+    play_bars(f)
+    for k in range(400):
+        f.clock.t = f.final_t0 + k * 0.02
+        f.tick(f.clock())
+        ok = [it for it in f.scene() if it[0] == "text" and it[3] == ch.T("ok")]
+        if ok:
+            assert ok[0][6] == av.THEMES["light"]["text"]
+            return
+    pytest.fail("OK never shown")
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_result_screen_follows_the_theme(theme):
+    for verdict in ("ok", "wrong"):
+        f = ch.Flow(rng=random.Random(1), clock=Clock(), theme=theme, color=av.PALETTE["blue"])
+        f.conclude(verdict)
+        sc = f.scene()
+        assert sc[0][6] == av.THEMES[theme]["bg"] and _by_tag(sc, "strip")[0][6] == av.PALETTE["blue"]
+        assert _by_tag(sc, "panel")[0][6] == av.THEMES[theme]["panel"]
+        assert _by_tag(sc, "badge")[0][4] == (ch.GREEN if verdict == "ok" else ch.ORANGE)
+
+
+def test_notice_uses_the_theme_orange_tone():
+    for theme in ("light", "dark"):
+        f = ch.Flow(rng=random.Random(1), clock=Clock(), theme=theme, notice="Careful")
+        assert next(it for it in f.scene() if it[0] == "text" and it[3] == "Careful")[6] == \
+            av.THEMES[theme]["level_fg"]
+
+
+def test_scene_stays_inside_the_window():
+    f = ch.Flow(rng=random.Random(1), clock=Clock(), session="s", notice="Careful")
+    play_bars(f)
+    for it in f.scene():
+        if it[0] == "rrect":
+            assert it[1] >= 0 and it[2] >= 0 and it[1] + it[3] <= ch.W + 1e-6 and it[2] + it[4] <= ch.H + 1e-6
+    notice = next(it for it in f.scene() if it[0] == "text" and it[3] == "Careful")
+    assert notice[2] < ch.BOX_Y
 
 
 def test_notice_text_replaces_or_drops_code():
@@ -391,8 +513,8 @@ def test_notice_text_replaces_or_drops_code():
 # --- tkinter layer ---
 
 class FakeCanvas:
-    def __init__(self, parent=None, width=0, height=0, **kw):
-        self.width, self.height = width, height
+    def __init__(self, parent=None, width=0, height=0, bg=None, **kw):
+        self.width, self.height, self.bg = width, height, bg
         self.items = []
         self.binds = {}
 
@@ -624,6 +746,51 @@ def test_linux_never_uses_appkit(monkeypatch):
     assert run(lambda tk: tk.buttons["Cancel"](), platform="linux")[0] == "cancel"
 
 
+def test_tk_draws_the_theme_and_session(monkeypatch):
+    def script(tk):
+        items = tk.stage().items
+        assert tk.stage().bg == av.THEMES["dark"]["bg"]
+        assert any(k == "rectangle" and kw.get("fill") == av.PALETTE["green"] for k, _, kw in items)
+        name = next(kw for k, _, kw in items if k == "text" and kw.get("text") == "api")
+        assert name["font"][1] == -12 and "bold" in name["font"]
+        tk.buttons["Cancel"]()
+
+    assert run(script, theme="dark", session="api", color=av.PALETTE["green"])[0] == "cancel"
+
+
+def test_ask_follows_the_os_appearance_when_no_theme_is_given(monkeypatch):
+    monkeypatch.setenv("BROWSER_HANDLER_APPEARANCE", "dark")
+
+    def script(tk):
+        assert tk.stage().bg == av.THEMES["dark"]["bg"]
+        tk.buttons["Cancel"]()
+
+    run(script)
+    monkeypatch.setenv("BROWSER_HANDLER_APPEARANCE", "light")
+
+    def script_light(tk):
+        assert tk.stage().bg == av.THEMES["light"]["bg"]
+        tk.buttons["Cancel"]()
+
+    run(script_light)
+
+
+def test_darwin_passes_theme_and_session_to_appkit(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ch, "appkit", lambda *a, **kw: seen.update(kw) or "cancel")
+    ch.ask("h", "d", 30, platform="darwin", theme="dark", session="s", color=av.PALETTE["red"])
+    assert (seen["theme"], seen["session"], seen["color"]) == ("dark", "s", av.PALETTE["red"])
+
+
+def test_appkit_window_takes_the_theme_appearance():
+    ak = fake_appkit(0)
+    ch.appkit("h", "d", 30, ak=ak, theme="dark")
+    ak.NSAppearance.appearanceNamed_.assert_called_with("NSAppearanceNameDarkAqua")
+    ak = fake_appkit(0)
+    ch.appkit("h", "d", 30, ak=ak, theme="light")
+    ak.NSAppearance.appearanceNamed_.assert_called_with("NSAppearanceNameAqua")
+
+
 def test_darwin_uses_appkit_and_failure_is_cancel(monkeypatch):
     seen = {}
 
@@ -661,7 +828,8 @@ def fake_appkit(run_code):
 
     ns.NSObject, ns.NSView = NSObject, NSView
     for name in ("NSApplication", "NSEvent", "NSWindow", "NSColor", "NSBezierPath", "NSFont", "NSString",
-                 "NSTimer", "NSRunLoop", "NSModalPanelRunLoopMode", "NSKeyDownMask", "NSTextField"):
+                 "NSTimer", "NSRunLoop", "NSModalPanelRunLoopMode", "NSKeyDownMask", "NSTextField",
+                 "NSAppearance"):
         setattr(ns, name, mock.MagicMock(name=name))
     ns.NSMakeRect = lambda *a: a
     ns.NSMakePoint = lambda *a: a

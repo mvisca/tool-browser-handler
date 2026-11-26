@@ -284,11 +284,12 @@ def _answer(argv):
     t0 = time.monotonic()
     head, _, body = plain.partition("\n")
     ans, guarded = ask_dialog(head, body, give_up, buttons=buttons, request=req)
-    return _verify(ans, guarded, inst, method, give_up + 5 - (time.monotonic() - t0))
+    return _verify(ans, guarded, inst, method, give_up + 5 - (time.monotonic() - t0), req)
 
 
-def _verify(ans, guarded, inst, method, left):
-    """Apply the guard result and the challenge to the human's letter."""
+def _verify(ans, guarded, inst, method, left, req=None):
+    """Apply the guard result and the challenge to the human's letter. The challenge shows the same session
+    name and color as the dialog (from the structured request)."""
     what = f"{method} on {inst}"
     if ans == "injected":
         security.report("injected", what)
@@ -297,7 +298,9 @@ def _verify(ans, guarded, inst, method, left):
         return "N" if ans != "N" else ans
     if ans == "Y" and guarded:
         return "Y"
-    result = security.confirm("Confirm approval", f"{ans} {what}", secs=max(left - 2, 15))
+    req = req or {}
+    result = security.confirm("Confirm approval", f"{ans} {what}", secs=max(left - 2, 15),
+                              session=req.get("session"), color=req.get("color"))
     if result == "ok":
         return ans
     return f"N {result}" if result in ("wrong", "injected") else "N"

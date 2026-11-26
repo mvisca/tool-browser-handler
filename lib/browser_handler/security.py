@@ -87,21 +87,22 @@ def _challenge_guard():
     return dialog.ClickGuard(g) if g is not None else None
 
 
-def run_challenge(headline, detail, secs, notice):
-    """Open the challenge window with its input guard (the single call tests replace)."""
+def run_challenge(headline, detail, secs, notice, session=None, color=None):
+    """Open the challenge window with its input guard (the single call tests replace); `session`/`color` name
+    who asked, as in the approval dialog."""
     guard = _challenge_guard()
     if guard is not None:
         guard.source.start()
     try:
-        return challenge.ask(headline, detail, secs, guard=guard, notice=notice)
+        return challenge.ask(headline, detail, secs, guard=guard, notice=notice, session=session, color=color)
     finally:
         if guard is not None:
             guard.source.stop()
 
 
-def confirm(headline, detail, secs=CHALLENGE_SECS, env=None, notifier=_notify.notify):
+def confirm(headline, detail, secs=CHALLENGE_SECS, env=None, notifier=_notify.notify, session=None, color=None):
     """Run the confirmation challenge and return its result; failures are reported, an "ok" clears the notice."""
-    result = run_challenge(headline, detail, secs, notice_text(env))
+    result = run_challenge(headline, detail, secs, notice_text(env), session=session, color=color)
     if result == "ok":
         clear_notice(env)
     elif result in ("wrong", "injected"):
