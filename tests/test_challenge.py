@@ -395,8 +395,8 @@ def test_target_is_a_theme_gray_distinct_from_panel_track_and_knob(theme):
         f = ch.Flow(rng=random.Random(1), clock=Clock(), theme=theme, color=color)
         sc = f.scene()
         target = _by_tag(sc, "target")[0][4]
-        assert target == ch.TARGET_GRAY[theme]
-        assert target not in (t["panel"], t["track"], t["bg"])
+        assert target == t["track"]  # same gray as the track
+        assert target not in (t["panel"], t["bg"])
         knob = _by_tag(sc, "knob")[0][4]
         assert knob != target
         assert not _by_tag(sc, "knob_border")

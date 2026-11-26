@@ -70,7 +70,6 @@ TRACK_Y, TRACK_H = BOX_Y + 85, 10
 KNOB_R, RING_W, DOT_R = 22, 2, 5
 GRAY_KNOB = {"light": "#6e6e76", "dark": "#e5e5ea"}  # knob of a session without color
 TARGET_R = KNOB_R * 1.08  # 8 % larger than the knob; the hit is still by position, not by radius
-TARGET_GRAY = {"light": "#c2c2c8", "dark": "#8e8e93"}   # clearly apart from the track and the panel in each theme
 
 FINAL_SECS, OK_SHOW = 8.0, 0.2
 RESULT_SECS = {"ok": 0.7, "wrong": 1.5, "injected": 1.5, "timeout": 1.5}
@@ -221,7 +220,7 @@ class Flow:
         self.clock, self.guard, self.notice = clock, guard, notice
         self.theme = theme = theme if theme in av.THEMES else "light"
         self.t = av.THEMES[theme]
-        self.target = TARGET_GRAY[theme]
+        self.target = self.t["track"]  # the target is the same gray as the track it sits on
         self.session = session or ""
         self.color = av.session_color({"color": color})
         self.zones = list(zones) if zones else pick_zones(self.rng)
