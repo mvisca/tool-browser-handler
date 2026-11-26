@@ -357,11 +357,12 @@ def _tk_importable(tkmod):
 
 
 def ask_guarded(head, body, secs, platform=None, which=shutil.which, run=subprocess.run, tkmod=None, sound=True,
-                buttons=None, make_guard=None):
+                buttons=None, make_guard=None, request=None):
     """(answer, guarded): N/Y/A from the human on this OS, or "injected" when the input guard rejected the
     Y/A. `guarded` tells whether the backend verified the input (the caller then asks the challenge for Y too
     when it did not). On Linux a backend that cannot start yields to the next; tkinter with the guard is
-    preferred over zenity/kdialog."""
+    preferred over zenity/kdialog. `request` is the structured content for the refined window
+    (osl.approval_view); the text-only backends use head + body."""
     key = platform_key(platform)
     if make_guard is None:
         real = platform_key() == key  # a simulated platform has no real event source

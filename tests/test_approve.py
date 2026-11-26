@@ -27,7 +27,7 @@ def run(*args, answer="N", guarded=False, challenge="cancel", **env):
 
     shown = []
 
-    def ask(head, body, secs, buttons=None):
+    def ask(head, body, secs, buttons=None, request=None):
         shown.append(dialog.applescript(f"{head}\n{body}", secs, buttons))
         return answer, guarded
 
@@ -862,3 +862,109 @@ def test_approver_ok_challenge_clears_notice(tmp_path):
     (state / "notice").write_text(json.dumps({"ts": "t", "kind": "injected", "code": "123"}))
     assert sec_run(tmp_path, "A", "ok", guarded=True).stdout == "A\n"
     assert not (state / "notice").exists()
+
+
+# --- Structured request for the refined dialog (SPEC-015) ---
+
+from browser_handler.colors import NO_COLOR, PALETTE  # noqa: E402
+
+
+@pytest.fixture
+def session_env(tmp_path):
+    """A live-session layout: ~/.claude/sessions/<pid>.json, its transcript, and the instances' data dir."""
+    claude = tmp_path / "claude"
+    (claude / "sessions").mkdir(parents=True)
+    env = {"BROWSER_HANDLER_CLAUDE_SESSIONS": str(claude / "sessions"),
+           "BROWSER_HANDLER_DATA_DIR": str(tmp_path / "data"), "BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state")}
+
+    def add(pid, name="", color="", frame=""):
+        (claude / "sessions" / f"{pid}.json").write_text(json.dumps(
+            {"sessionId": f"sid{pid}", "cwd": "/w/p", "name": name}))
+        proj = claude / "projects" / "-w-p"
+        proj.mkdir(parents=True, exist_ok=True)
+        (proj / f"sid{pid}.jsonl").write_text(f'{{"agentColor":"{color}"}}\n' if color else "{}\n")
+        if frame:
+            prof = tmp_path / "data" / f"chrome.s{pid}"
+            prof.mkdir(parents=True, exist_ok=True)
+            (prof / "browser-handler-color").write_text(frame + "\n")
+    env["add"] = add
+    return env
+
+
+def _req(session_env, *args):
+    env = {k: v for k, v in session_env.items() if k != "add"}
+    return approve.request(*args, env=env)
+
+
+def test_request_fields_from_explain(session_env):
+    r = _req(session_env, "chrome", "Runtime.evaluate", '{"expression":"1+1"}', "https://localhost:3000")
+    assert r["head"] == "The assistant wants to run code inside the page"
+    assert r["effect"] == approve.catalog.PAGE_CODE
+    assert r["level"] == "HIGH" and r["level_text"] == "■■■ High control"
+    assert r["always"] == "5 days" and r["duration_text"] == "\"Always\" = 5 days on localhost:3000"
+    assert r["browser"] == "Chrome" and r["site"] == "localhost:3000" and r["method"] == "Runtime.evaluate"
+    assert r["details"] == ["Code: 1+1"]
+    assert r["session"] == "chrome" and r["color"] == NO_COLOR
+
+
+def test_request_duration_variants(session_env):
+    assert _req(session_env, "brave", "Runtime.evaluate", "{}")["duration_text"] == "\"Always\" = 5 days on any site"
+    never = _req(session_env, "chrome", "Browser.grantPermissions", "{}")
+    assert never["always"] is None and never["duration_text"] == "Asked every time"
+    assert _req(session_env, "chromium.work", "DOM.getSomething", "{}")["always"] == "until removed"
+    assert _req(session_env, "chromium.work", "DOM.getSomething", "{}")["browser"] == "Chromium"
+    unk = _req(session_env, "chrome", "Foo.bar", "{}")
+    assert unk["level_text"].endswith("control (unrecognized)")
+
+
+def test_request_session_real_color_and_name(session_env):
+    session_env["add"](4242, name="browser-handler", color="green", frame="red")
+    r = _req(session_env, "chrome.s4242", "Page.navigate", "{}")
+    assert r["session"] == "browser-handler" and r["color"] == PALETTE["green"]
+
+
+def test_request_session_frame_color_when_no_real_one(session_env):
+    session_env["add"](4243, name="", color="", frame="purple")
+    r = _req(session_env, "chrome.s4243", "Page.navigate", "{}")
+    assert r["session"] == "chrome.s4243" and r["color"] == PALETTE["purple"]
+
+
+def test_request_session_without_any_color_is_gray(session_env):
+    r = _req(session_env, "brave.s999", "Page.navigate", "{}")
+    assert r["session"] == "brave.s999" and r["color"] == NO_COLOR and r["browser"] == "Brave"
+
+
+def test_request_non_session_ignores_frame_record(session_env, tmp_path):
+    prof = tmp_path / "data" / "chrome"
+    prof.mkdir(parents=True)
+    (prof / "browser-handler-color").write_text("red\n")
+    assert _req(session_env, "chrome", "Page.navigate", "{}")["color"] == NO_COLOR
+
+
+def test_main_passes_the_request_and_keeps_head_body(monkeypatch, capsys, session_env):
+    for k, v in session_env.items():
+        if k != "add":
+            monkeypatch.setenv(k, v)
+    session_env["add"](77, name="sess", color="cyan")
+    seen = []
+    monkeypatch.setattr(dialog, "ask_guarded", lambda h, b, s, **kw: seen.append((h, b, kw)) or ("N", True))
+    assert approve.main(["chrome.s77", "Page.navigate", '{"url":"https://example.com"}', "https://example.com"]) == 0
+    h, b, kw = seen[0]
+    assert h == "The assistant wants to open a web address"
+    assert "Control granted:" in b and b.endswith("Technical: Page.navigate")
+    r = kw["request"]
+    assert r["session"] == "sess" and r["color"] == PALETTE["cyan"] and r["site"] == "example.com"
+    assert r["details"] == ["Address: https://example.com"]
+
+
+def test_main_request_failure_still_asks_without_it(monkeypatch, capsys):
+    monkeypatch.setattr(approve, "request", lambda *a, **kw: 1 / 0)
+    seen = []
+    monkeypatch.setattr(dialog, "ask_guarded", lambda h, b, s, **kw: seen.append(kw) or ("N", True))
+    assert approve.main(["chrome", "Page.navigate", "{}"]) == 0
+    assert seen[0]["request"] is None and seen[0]["buttons"]
+
+
+def test_ask_guarded_accepts_the_request():
+    run = FakeRun("timeout")
+    assert dialog.ask_guarded("h", "b", 5, platform="darwin", run=run, sound=False, request={"head": "h"})[0] == "N"
