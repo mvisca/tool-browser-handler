@@ -49,7 +49,19 @@ docker exec -u dev -w /home/dev/bh linux-gui bash -c \
 docker exec -u dev linux-gui rm -rf /home/dev/bh   # remove the copy afterwards
 ```
 
-Do not touch the container's real install (its `~/.local/bin/browser-handler`, `~/.claude/settings.json`).
+The automated suite runs in the throwaway copy above and never touches the container's real install. The real
+install (`/home/dev/code/setup/tool-browser-handler`, a git clone, with its `~/.local/bin/browser-handler`,
+`~/.bashrc` wrapper line and `~/.claude/settings.json`) is the manual test environment: update it only for a
+manual check, by bundle (no network):
+
+```bash
+git bundle create /tmp/bh.bundle main
+docker cp /tmp/bh.bundle linux-gui:/tmp/bh.bundle
+docker exec -u dev -w /home/dev/code/setup/tool-browser-handler linux-gui bash -c \
+  'git pull --ff-only /tmp/bh.bundle main && ./install.sh'
+```
+
+Its desktop is at http://localhost:6080 (noVNC); Claude Code is logged in there, with Terminator and xfce4-terminal.
 
 ## Windows
 
