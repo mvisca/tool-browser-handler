@@ -1,12 +1,16 @@
 """doctor --report: redaction rules on sample lines and a stable report structure, on a fake state."""
 import json
 import os
+import re
+from pathlib import Path
 
 import pytest
 
 from browser_handler.cli import doctor, report
 from browser_handler.cli.common import load_config
 from browser_handler.osl import ports as osl_ports
+
+VERSION = re.search(r'^version = "([^"]+)"', (Path(__file__).parent.parent / "pyproject.toml").read_text(), re.M).group(1)
 
 
 def ctx(**kw):
@@ -103,7 +107,7 @@ def test_report_structure_and_redaction(env, tmp_path):
     heads = [ln for ln in text.splitlines() if ln.startswith("## ")]
     assert heads == ["## Environment", "## Doctor", "## Logs"]
     assert text.startswith("# browser-handler report")
-    assert "version: 0.1.0" in text and "Python" in text and "chromium" in text
+    assert f"version: {VERSION}" in text and "Python" in text and "chromium" in text
     assert "l99 " in text and "l59 " not in text and "l60 " in text  # last 40 lines
     assert "reap.log" in text and "bootstrap.log" not in text
     for leak in ("jane", "secret-project-name", "example.org", "tok-123", "SECRET_TOKEN", str(tmp_path)):

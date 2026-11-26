@@ -15,6 +15,9 @@ If a dependency from `requirements.txt` is missing:
 
 - The CLI is Python (`bin/browser-handler` → `browser_handler.cli`, re-executed under the `.venv`); install.sh is Bash 3.2 (macOS), `set -euo pipefail`. Test fakes are Python (`write_fake` in `tests/conftest.py`), never bash. Comments in English, low density.
 - The feinai DB (`.feinai/`) is local state: it is not committed.
+- Plugin releases: Claude Code updates an installed plugin only when `version` in `.claude-plugin/plugin.json` changes
+  (same version = no update, even with new commits). Bump it (semver) together with `version` in `pyproject.toml`
+  (a test keeps them equal) in the commit that publishes a release.
 - Tests do not touch `~/.local/{share,state}/browser-handler`, `~/.claude` or `~/.claude.json`: use
   `BROWSER_HANDLER_STATE_DIR`, `BROWSER_HANDLER_DATA_DIR`, `BROWSER_HANDLER_CLAUDE_SETTINGS`,
   `BROWSER_HANDLER_CLAUDE_PLUGINS` (the `installed_plugins.json` read to detect the plugin install), `BROWSER_HANDLER_CLAUDE_JSON` (the `~/.claude.json` read by `doctor`) and `BROWSER_HANDLER_CLAUDE_SESSIONS`
