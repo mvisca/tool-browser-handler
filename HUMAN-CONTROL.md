@@ -92,7 +92,7 @@ browser-handler mcp on --instance chrome.admin
 
 | Rule | Commands |
 |---|---|
-| `allow` | `start`, `stop`, `status`, `list`, `sessions`, `log`, `actions`, `pause` |
+| `allow` | `start`, `stop`, `status`, `list`, `sessions`, `log`, `actions`, `pause`, `restart-session` |
 | `ask` | `resume`, `whitelist`, `clean`, `mcp`, `ports` |
 
 The model can start, query and pause itself; resuming, editing the

@@ -392,7 +392,7 @@ browser-handler mcp [dir] [--instance N]              # status
 
 | Rule | Commands `Bash(browser-handler <cmd>*)` |
 |---|---|
-| `allow` | `start`, `stop`, `status`, `list`, `sessions`, `log`, `actions`, `pause` |
+| `allow` | `start`, `stop`, `status`, `list`, `sessions`, `log`, `actions`, `pause`, `restart-session` |
 | `ask` | `resume`, `whitelist`, `clean`, `mcp`, `ports` |
 
 The model can start, query and pause itself; resuming, editing the

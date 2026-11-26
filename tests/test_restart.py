@@ -24,6 +24,9 @@ posix = pytest.mark.skipif(WIN, reason="restart-session is not supported on Wind
 # Sleeps until SIGTERM (exits 0) or forever when FAKE_IGNORE is set; writes its pid to FAKE_PIDFILE when ready.
 FAKE_CLAUDE = r"""
 import json, os, signal, sys, time
+if sys.argv[1:] == ["--help"]:  # the wrapper learns the options with a value on relaunch
+    print("Options:\n  -c, --continue  Continue\n  --model <model>  Model\n  -r, --resume [value]  Resume")
+    sys.exit(0)
 if os.environ.get("FAKE_IGNORE"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 else:

@@ -82,3 +82,19 @@ def test_manual_mcp_template_untouched():
 def test_claude_plugin_validate():
     r = subprocess.run(["claude", "plugin", "validate", "."], cwd=REPO, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
+
+
+def test_color_command():
+    # /browser-handler:color restarts its own session (when idle) with the browser color, allowed without prompt
+    text = (REPO / "commands" / "color.md").read_text(encoding="utf-8")
+    m = re.match(r"---\n(.*?)\n---\n(.*)", text, re.S)
+    assert m, "frontmatter"
+    front = dict(line.split(":", 1) for line in m.group(1).splitlines() if ":" in line)
+    assert front["description"].strip()
+    tools = front["allowed-tools"]
+    assert "Bash(browser-handler restart-session" in tools
+    assert f'Bash("{ROOT_VAR}/bin/browser-handler" restart-session' in tools
+    assert "restart-session --when-idle" in m.group(2)
+    assert "restart-session" in cli_commands()
+    from browser_handler.cli.setup import RULES
+    assert "restart-session" in RULES["allow"]
