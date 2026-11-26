@@ -10,11 +10,13 @@ Variable: BROWSER_HANDLER_APPROVE_TIMEOUT (120 s; the dialog gives up 5 s earlie
 import json
 import os
 import sys
+import re
 import time
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
-from browser_handler import catalog, gate, security, uncovered
-from browser_handler.osl import dialog
+from browser_handler import catalog, colors, gate, security, uncovered
+from browser_handler.osl import dialog, paths
 
 PERM_NAMES = {
     "videoCapture": "camera",
@@ -76,6 +78,8 @@ SETTING_VERBS = {
 }
 MOUSE_TYPES = {"mousePressed": "press", "mouseReleased": "release", "mouseMoved": "move", "mouseWheel": "scroll"}
 DAY = 86400
+BROWSER_NAMES = {"chrome": "Chrome", "brave": "Brave", "chromium": "Chromium"}
+SESSION_INSTANCE = re.compile(r"(chrome|brave|chromium)\.s([0-9]+)")
 
 
 def fmt_perm(item):
@@ -182,10 +186,46 @@ def explain(inst, method, raw="", site=None):
         specific = False
     control = f"Control granted:  {catalog.MARKS[level]} {level}" + ("" if recognized else " (unrecognized)")
     _, always = duration(method, site)
-    lines = [effect, "", control, f"Browser: {inst}", *details(method, p, raw, specific, site), "", always,
-             f"Technical: {method}"]
+    info = details(method, p, raw, specific, site)
+    lines = [effect, "", control, f"Browser: {inst}", *info, "", always, f"Technical: {method}"]
     return {"head": f"The assistant wants to {action}", "body": "\n".join(lines), "specific": specific,
-            "recognized": recognized, "level": level, "action": action}
+            "recognized": recognized, "level": level, "action": action, "effect": effect, "details": info}
+
+
+def session_identity(inst, env=None):
+    """(name, hex color) of who asks: a session instance shows its session name (else the instance name) and its
+    real Claude Code color, else its browser frame color, else gray; any other instance is gray."""
+    m = SESSION_INSTANCE.fullmatch(inst)
+    if not m:
+        return inst, colors.NO_COLOR
+    from browser_handler.cli.sessions import session_color_of, session_name_of
+    cfg = SimpleNamespace(claude_sessions=paths.claude_sessions(env=env))
+    pid = m.group(2)
+    name = session_name_of(cfg, pid) or inst
+    real = session_color_of(cfg, pid)
+    if real not in colors.PALETTE:
+        real = colors.read_frame_color(os.path.join(paths.data_dir(env=env), inst))
+    return name, colors.PALETTE.get(real, colors.NO_COLOR)
+
+
+def request(inst, method, raw="", site=None, env=None):
+    """Structured request for the refined dialog (osl.approval_view)."""
+    e = explain(inst, method, raw, site)
+    days, _ = duration(method, site)
+    where = f"on {site_name(site)}" if site else "on any site"
+    browser = inst.split(".", 1)[0]
+    name, color = session_identity(inst, env)
+    level = e["level"]
+    return {
+        "head": e["head"], "effect": e["effect"],
+        "details": [d for d in e["details"] if not (site and d.startswith("Site: "))],
+        "level": level,
+        "level_text": f"{catalog.MARKS[level]} {level.capitalize()} control" + (
+            "" if e["recognized"] else " (unrecognized)"),
+        "always": days, "duration_text": f"\"Always\" = {days} {where}" if days else "Asked every time",
+        "browser": BROWSER_NAMES.get(browser, browser), "site": site_name(site) if site else "", "method": method,
+        "session": name, "color": color,
+    }
 
 
 def describe(inst, method, raw="", site=None):
@@ -209,9 +249,9 @@ def plain_text(inst, method, raw="", site=None):
         return f"{inst}\n\n{method}\n{raw}"
 
 
-def ask_dialog(head, body, secs, buttons=None):
+def ask_dialog(head, body, secs, buttons=None, request=None):
     """Show the N/Y/A dialog: (letter or "injected", whether the dialog had the input guard). Tests replace it."""
-    return dialog.ask_guarded(head, body, secs, buttons=buttons)
+    return dialog.ask_guarded(head, body, secs, buttons=buttons, request=request)
 
 
 def main(argv=None):
@@ -238,9 +278,13 @@ def _answer(argv):
         buttons = buttons_for(method, site)
     except Exception:
         buttons = None
+    try:
+        req = request(inst, method, raw, site)
+    except Exception:
+        req = None
     t0 = time.monotonic()
     head, _, body = plain.partition("\n")
-    ans, guarded = ask_dialog(head, body, give_up, buttons=buttons)
+    ans, guarded = ask_dialog(head, body, give_up, buttons=buttons, request=req)
     return _verify(ans, guarded, inst, method, give_up + 5 - (time.monotonic() - t0))
 
 
