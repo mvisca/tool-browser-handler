@@ -44,6 +44,24 @@ def test_status_json_keys_and_stopped(env, capsys, monkeypatch):
     assert d["problems"] == []
 
 
+def test_status_json_frame_color(env, capsys, monkeypatch, data_dir):
+    """Instance rows expose the recorded frame color; "color" stays the real session color (none here)."""
+    from browser_handler import colors
+    from browser_handler.cli import instances as inst
+    monkeypatch.setattr(inst, "instances", lambda cfg: [("chrome", 39220, 0, 0), ("chrome.s42", 39223, 0, 0)])
+    monkeypatch.setattr(inst, "gc_sessions_safe", lambda cfg: None)
+    monkeypatch.setattr(status, "inst_pages", lambda port: [])
+    monkeypatch.setattr(status, "inst_pending", lambda port: [])
+    monkeypatch.setattr(status, "browser_version", lambda port, timeout=1.0: "")
+    for n in ("chrome", "chrome.s42"):
+        (data_dir / n).mkdir()
+    (data_dir / "chrome.s42" / colors.RECORD).write_text("orange\n")
+    rc, out = run_status(capsys, "--json")
+    rows = {r["name"]: r for r in json.loads(out)["instances"]}
+    assert (rows["chrome.s42"]["color"], rows["chrome.s42"]["frame_color"]) == ("", "orange")
+    assert (rows["chrome"]["color"], rows["chrome"]["frame_color"]) == ("", "")
+
+
 def test_problems_of(tmp_path):
     insts = [("chrome", 1, 1, 1), ("chrome.s42", 2, 2, 2), ("chrome.s43", 3, 3, 3)]
     env = {"BROWSER_HANDLER_LAUNCH_AGENTS": str(tmp_path)}

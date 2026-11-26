@@ -226,6 +226,14 @@ def test_menu_solo_sesiones_con_navegador(mb):
     assert not any("web" in x for x in t)
 
 
+def test_menu_dot_only_real_session_color(mb):
+    """The frame color is not a fallback: a session without /color has no dot even if its frame is colored."""
+    s = state(instances=[dict(inst("brave.s42", 9226), color="", frame_color="orange")],
+              sessions=[{"id": "x", "pid": 42, "cwd": "/tmp/proj", "name": "api", "color": ""}])
+    items = mb.menu_model(s)
+    assert titles(items)[0] == "api · proj · :9226 · 1 tab" and not items[0]["color"]
+
+
 def test_menu_ver_acciones_y_log(mb, state_dir):
     items = mb.menu_model(state())
     assert not find(items, "View actions")["enabled"] and not find(items, "View log")["enabled"]
