@@ -373,10 +373,10 @@ def test_scene_bar_has_no_text_labels_and_a_solid_gray_target_below_the_knob():
     target = next(i for i, it in enumerate(sc) if it[0] == "oval" and it[5] == "target")
     knob = next(i for i, it in enumerate(sc) if it[0] == "oval" and it[5] == "knob")
     assert target < knob
-    assert kinds.count("tick") == 9
+    assert "tick" not in kinds  # no graduation marks on the bar
     assert all(it[-1] == "knob_border" for it in sc if it[0] == "ring")  # no green target ring any more
     _, cx, cy, r, color, _tag = sc[target]
-    assert cx == ch.knob_x(f.zones[0]) and cy == ch.TRACK_Y and r == ch.KNOB_R == 22
+    assert cx == ch.knob_x(f.zones[0]) and cy == ch.TRACK_Y and r == ch.TARGET_R > ch.KNOB_R == 22
     assert sc[knob][1] == ch.knob_x(ch.START)
 
 
@@ -395,16 +395,14 @@ def test_target_is_a_theme_gray_distinct_from_panel_track_and_knob(theme):
         f = ch.Flow(rng=random.Random(1), clock=Clock(), theme=theme, color=color)
         sc = f.scene()
         target = _by_tag(sc, "target")[0][4]
-        assert target == t[ch.TARGET_TOKEN[theme]]
+        assert target == ch.TARGET_GRAY[theme]
         assert target not in (t["panel"], t["track"], t["bg"])
         knob = _by_tag(sc, "knob")[0][4]
         assert knob != target
-        border = _by_tag(sc, "knob_border")
+        assert not _by_tag(sc, "knob_border")
         if color is None:
-            # gray session: the knob gets a border in the theme text color so it never blends with the target
-            assert len(border) == 1 and border[0][4] == t["text"] and border[0][1:4] == (f.knob, ch.TRACK_Y, ch.KNOB_R)
-        else:
-            assert not border
+            # gray session: two clearly different grays, no border
+            assert knob == ch.GRAY_KNOB[theme]
 
 
 def test_scene_progress_dots_use_the_session_color():
@@ -449,7 +447,6 @@ def test_scene_uses_the_approval_dialog_theme_tokens(theme):
     assert sc[0][0] == "rrect" and sc[0][7] == "bg" and sc[0][6] == t["bg"] and sc[0][3:5] == (ch.W, ch.H)
     assert _by_tag(sc, "panel")[0][6] == t["panel"]
     assert _by_tag(sc, "track")[0][6] == t["track"]
-    assert {it[4] for it in sc if it[0] == "tick"} == {t["muted"]}
     texts = {it[3]: it[6] for it in sc if it[0] == "text"}
     assert texts[ch.T("title_bar")] == t["text"] and texts[ch.T("step", n=1)] == t["muted"]
     assert texts[ch.T("footer")] == t["muted"]
@@ -478,7 +475,7 @@ def test_scene_without_session_is_gray_and_nameless():
     sc = f.scene()
     assert _by_tag(sc, "strip")[0][6] == av.NO_COLOR
     assert _by_tag(sc, "session_dot")[0][4] == av.NO_COLOR
-    assert _by_tag(sc, "knob")[0][4] == av.NO_COLOR
+    assert _by_tag(sc, "knob")[0][4] == ch.GRAY_KNOB["light"]
     assert not _by_tag(sc, "session")
 
 
@@ -886,3 +883,10 @@ def test_appkit_result_mapping():
     # AppKit stop codes: 1 = flow verdict stored by the view, -1001 = abort (timeout), anything else = cancel
     assert ch.appkit("h", "d", 30, ak=fake_appkit(-1001)) == "timeout"
     assert ch.appkit("h", "d", 30, ak=fake_appkit(0)) == "cancel"
+
+
+def test_target_larger_than_knob():
+    sc = ch.Flow(rng=random.Random(1), clock=Clock(), theme="light", color=av.PALETTE["blue"]).scene()
+    target = next(it for it in sc if it[0] == "oval" and it[5] == "target")
+    knob = next(it for it in sc if it[0] == "oval" and it[5] == "knob")
+    assert target[3] > knob[3]

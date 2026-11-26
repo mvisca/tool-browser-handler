@@ -68,7 +68,9 @@ POSITIONS, START = 9, 4                   # the knob starts at the center, 4 pos
 STEP = (X1 - X0) / (POSITIONS - 1)
 TRACK_Y, TRACK_H = BOX_Y + 85, 10
 KNOB_R, RING_W, DOT_R = 22, 2, 5
-TARGET_TOKEN = {"light": "chip", "dark": "muted"}   # a light gray that reads on the panel in each theme
+GRAY_KNOB = {"light": "#6e6e76", "dark": "#e5e5ea"}  # knob of a session without color
+TARGET_R = KNOB_R * 1.08  # 8 % larger than the knob; the hit is still by position, not by radius
+TARGET_GRAY = {"light": "#c2c2c8", "dark": "#8e8e93"}   # clearly apart from the track and the panel in each theme
 
 FINAL_SECS, OK_SHOW = 8.0, 0.2
 RESULT_SECS = {"ok": 0.7, "wrong": 1.5, "injected": 1.5, "timeout": 1.5}
@@ -217,9 +219,9 @@ class Flow:
                  theme="light", session=None, color=None):
         self.rng = rng or secrets.SystemRandom()
         self.clock, self.guard, self.notice = clock, guard, notice
-        theme = theme if theme in av.THEMES else "light"
+        self.theme = theme = theme if theme in av.THEMES else "light"
         self.t = av.THEMES[theme]
-        self.target = self.t[TARGET_TOKEN[theme]]
+        self.target = TARGET_GRAY[theme]
         self.session = session or ""
         self.color = av.session_color({"color": color})
         self.zones = list(zones) if zones else pick_zones(self.rng)
@@ -322,11 +324,10 @@ class Flow:
             return sc + self._final_scene()
         sc.append(("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, t["panel"], "panel"))
         sc.append(("rrect", X0, TRACK_Y - TRACK_H / 2, X1 - X0, TRACK_H, TRACK_H / 2, t["track"], "track"))
-        sc += [("tick", knob_x(p), TRACK_Y + 14, TRACK_Y + 22, t["muted"]) for p in range(POSITIONS)]
-        sc.append(("oval", knob_x(self.zones[self.step]), TRACK_Y, KNOB_R, self.target, "target"))
-        sc.append(("oval", self.knob, TRACK_Y, KNOB_R, c, "knob"))
-        if c == av.NO_COLOR:
-            sc.append(("ring", self.knob, TRACK_Y, KNOB_R, t["text"], RING_W, "knob_border"))
+        sc.append(("oval", knob_x(self.zones[self.step]), TRACK_Y, TARGET_R, self.target, "target"))
+        # Gray session: the knob is a clearly different gray from the target, no border
+        knob = GRAY_KNOB[self.theme] if c == av.NO_COLOR else c
+        sc.append(("oval", self.knob, TRACK_Y, KNOB_R, knob, "knob"))
         sc.append(("text", W / 2, BOX_Y + BOX_H - 22, T("footer"), 12, False, t["muted"], "c"))
         return sc
 
