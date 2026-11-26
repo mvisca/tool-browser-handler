@@ -6,6 +6,7 @@ import os
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
+from .. import colors
 from ..osl import ports as osl_ports
 from ..osl import autostart as osl_autostart
 from ..osl import platform_key, procs
@@ -117,13 +118,15 @@ def status(args):
         sessions = live_sessions(cfg)
         rows = []
         for name, port, pid, bpid in insts:
-            sname = scolor = ""
+            sname = scolor = fcolor = ""
             if matches(SESSION_RE, name):
                 spid = name.rsplit(".s", 1)[1]
                 sname, scolor = session_name_of(cfg, spid), session_color_of(cfg, spid)
+                fcolor = colors.read_frame_color(inst.profile_of(cfg, name))
             rows.append({"name": name, "browser": inst_browser(name), "profile": inst_profile(name), "port": port,
                          "pid": pid, "browser_pid": bpid, "tabs": pages_count(pages[name]), "pages": pages[name],
-                         "pending": pending[name], "session": sname, "color": scolor})
+                         "pending": pending[name], "session": sname, "color": scolor,
+                         "frame_color": fcolor})
         own_d = None
         if own:
             name, port, pid, bpid = own
