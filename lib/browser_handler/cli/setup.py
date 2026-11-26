@@ -30,7 +30,7 @@ HOOKS = (("SessionStart", "session-start"), ("SessionEnd", "session-end"), ("Use
 HOOK_PROGS = ("browser-handler", "browser-handler.exe", "browser-dev")  # current and previous names
 # Queries and startup without prompt; anything that relaxes protection or writes config, with prompt.
 RULES = {
-    "allow": ["start", "stop", "status", "list", "sessions", "log", "actions", "pause"],
+    "allow": ["start", "stop", "status", "list", "sessions", "log", "actions", "pause", "restart-session"],
     "ask": ["resume", "whitelist", "clean", "mcp", "ports"],
 }
 OLD_RULES = ["Bash(browser-dev *)", "Bash(browser-handler *)"]

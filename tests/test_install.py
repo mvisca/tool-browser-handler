@@ -13,7 +13,7 @@ from browser_handler.osl.autostart import getuid
 from conftest import REPO, WIN, write_fake
 
 ALLOW = [f"Bash(browser-handler {c}*)" for c in
-         ("start", "stop", "status", "list", "sessions", "log", "actions", "pause")]
+         ("start", "stop", "status", "list", "sessions", "log", "actions", "pause", "restart-session")]
 ASK = [f"Bash(browser-handler {c}*)" for c in ("resume", "whitelist", "clean", "mcp", "ports")]
 GH_ASK = "Bash(gh pr merge*)"
 LABEL = "io.github.mvisca.browser-handler-menubar"
