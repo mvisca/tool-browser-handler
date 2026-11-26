@@ -42,7 +42,7 @@ def make_flow(seed=1, guard=None, secs=60, zones=None):
 
 
 def drag_to(f, pos, ev=None):
-    f.press(ch.knob_x(0), ch.TRACK_Y)
+    f.press(ch.knob_x(ch.START), ch.TRACK_Y)
     f.drag(ch.knob_x(pos))
     return f.release(ev)
 
@@ -61,16 +61,26 @@ def start_final(seed=1, guard=None):
 
 # --- zones and positions ---
 
-def test_zones_three_in_range_and_each_different():
-    for seed in range(50):
+def test_bar_has_nine_positions_and_starts_at_the_center():
+    assert ch.POSITIONS == 9 and ch.START == 4
+    assert ch.knob_x(ch.START) == ch.W / 2
+    f, _ = make_flow()
+    assert f.knob == ch.knob_x(ch.START)
+
+
+def test_zones_three_in_range_never_on_the_start_and_cover_all_eight_others():
+    seen = set()
+    for seed in range(400):
         z = ch.pick_zones(random.Random(seed))
-        assert len(z) == 3 and len(set(z)) == 3 and all(0 <= p < 10 for p in z)
+        assert len(z) == 3 and all(0 <= p < 9 and p != ch.START for p in z)
+        seen.update(z)
+    assert seen == set(range(9)) - {ch.START}
 
 
 def test_position_geometry_roundtrip_and_clamp():
-    for p in range(10):
+    for p in range(9):
         assert ch.position_at(ch.knob_x(p)) == p
-    assert ch.position_at(-100) == 0 and ch.position_at(10_000) == 9
+    assert ch.position_at(-100) == 0 and ch.position_at(10_000) == 8
 
 
 def test_zones_random_not_fixed():
@@ -82,31 +92,37 @@ def test_zones_random_not_fixed():
 def test_release_in_zone_advances_and_springs_back():
     f, _ = make_flow()
     z = f.zones[0]
-    f.press(ch.knob_x(0), ch.TRACK_Y)
+    f.press(ch.knob_x(ch.START), ch.TRACK_Y)
     f.drag(ch.knob_x(z))
     assert f.knob == ch.knob_x(z)
     assert f.release() is None
-    assert f.step == 1 and f.knob == ch.knob_x(0)
+    assert f.step == 1 and f.knob == ch.knob_x(ch.START)
 
 
-def test_release_outside_zone_is_wrong():
+def test_release_outside_zone_is_wrong_and_springs_back_to_center():
     f, _ = make_flow()
-    bad = (f.zones[0] + 3) % 10
+    bad = (f.zones[0] + 3) % 9
     assert drag_to(f, bad) == "wrong"
+    assert f.knob == ch.knob_x(ch.START)
+
+
+def test_release_at_the_start_is_wrong():
+    f, _ = make_flow()
+    assert drag_to(f, ch.START) == "wrong"
 
 
 def test_release_without_grabbing_knob_does_nothing():
     f, _ = make_flow()
-    f.press(ch.knob_x(5), ch.TRACK_Y + 100)  # far from the knob
-    f.drag(ch.knob_x(5))
-    assert f.release() is None and f.step == 0 and f.knob == ch.knob_x(0)
+    f.press(ch.knob_x(6), ch.TRACK_Y + 100)  # far from the knob
+    f.drag(ch.knob_x(6))
+    assert f.release() is None and f.step == 0 and f.knob == ch.knob_x(ch.START)
 
 
 def test_drag_clamped_to_track():
     f, _ = make_flow()
-    f.press(ch.knob_x(0), ch.TRACK_Y)
+    f.press(ch.knob_x(ch.START), ch.TRACK_Y)
     f.drag(10_000)
-    assert f.knob == ch.knob_x(9)
+    assert f.knob == ch.knob_x(8)
     f.drag(-10_000)
     assert f.knob == ch.knob_x(0)
 
@@ -297,8 +313,8 @@ def test_bars_time_out_at_overall_secs():
     assert f.tick(clock()) == "timeout"
 
 
-def test_blind_guess_probability_is_one_in_3000():
-    assert ch.GUESS_ODDS == 3000
+def test_blind_guess_probability_is_one_in_1536():
+    assert ch.GUESS_ODDS == 8 * 8 * 8 * 3 == 1536
 
 
 # --- result screen ---
@@ -337,7 +353,7 @@ def test_input_is_ignored_during_the_result_screen():
     assert click_ball(f, f.real) is None
     f2, _ = make_flow()
     f2.conclude("wrong")
-    assert f2.press(ch.knob_x(0), ch.TRACK_Y) is None and not f2.dragging
+    assert f2.press(ch.knob_x(ch.START), ch.TRACK_Y) is None and not f2.dragging
 
 
 def test_deadline_does_not_replace_a_pending_result():
@@ -349,17 +365,46 @@ def test_deadline_does_not_replace_a_pending_result():
 
 # --- scene (display list) ---
 
-def test_scene_bar_has_no_text_labels_on_bar_and_green_ring_below_knob():
+def test_scene_bar_has_no_text_labels_and_a_solid_gray_target_below_the_knob():
     f, _ = make_flow()
     sc = f.scene()
     assert not [i for i in sc if i[0] == "text" and i[3] in ("0", "YES", "target")]
     kinds = [i[0] for i in sc]
-    ring = next(i for i, it in enumerate(sc) if it[0] == "ring")
+    target = next(i for i, it in enumerate(sc) if it[0] == "oval" and it[5] == "target")
     knob = next(i for i, it in enumerate(sc) if it[0] == "oval" and it[5] == "knob")
-    assert ring < knob
-    assert kinds.count("tick") == 10
-    _, cx, cy, r, color, width = sc[ring]
-    assert cx == ch.knob_x(f.zones[0]) and r == ch.KNOB_R == 22 and color == ch.GREEN and width == 3
+    assert target < knob
+    assert kinds.count("tick") == 9
+    assert all(it[-1] == "knob_border" for it in sc if it[0] == "ring")  # no green target ring any more
+    _, cx, cy, r, color, _tag = sc[target]
+    assert cx == ch.knob_x(f.zones[0]) and cy == ch.TRACK_Y and r == ch.KNOB_R == 22
+    assert sc[knob][1] == ch.knob_x(ch.START)
+
+
+def test_target_moves_each_round():
+    f, _ = make_flow(zones=[1, 7, 2])
+    target = lambda: next(it for it in f.scene() if it[0] == "oval" and it[5] == "target")[1]
+    assert target() == ch.knob_x(1)
+    drag_to(f, 1)
+    assert target() == ch.knob_x(7)
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_target_is_a_theme_gray_distinct_from_panel_track_and_knob(theme):
+    t = av.THEMES[theme]
+    for color in [None] + list(av.PALETTE.values()):
+        f = ch.Flow(rng=random.Random(1), clock=Clock(), theme=theme, color=color)
+        sc = f.scene()
+        target = _by_tag(sc, "target")[0][4]
+        assert target == t[ch.TARGET_TOKEN[theme]]
+        assert target not in (t["panel"], t["track"], t["bg"])
+        knob = _by_tag(sc, "knob")[0][4]
+        assert knob != target
+        border = _by_tag(sc, "knob_border")
+        if color is None:
+            # gray session: the knob gets a border in the theme text color so it never blends with the target
+            assert len(border) == 1 and border[0][4] == t["text"] and border[0][1:4] == (f.knob, ch.TRACK_Y, ch.KNOB_R)
+        else:
+            assert not border
 
 
 def test_scene_progress_dots_use_the_session_color():
@@ -384,11 +429,11 @@ def test_scene_time_bar_session_color_then_orange_under_25_percent():
     assert bar()[6] == ch.ORANGE
 
 
-def test_texts_unchanged():
-    assert ch.T("title_bar") == "Drag the knob to the green ring"
+def test_texts():
+    assert ch.T("title_bar") == "Drag the circle to the gray circle"
     assert ch.T("title_final") == "Click the button that says OK"
     assert ch.T("window") == "Confirm it is you"
-    assert ch.T("footer") == "The knob returns to zero when you let go"
+    assert ch.T("footer") == "The circle returns to the center when you let go"
     assert ch.GREEN == "#30d158"
 
 
@@ -426,8 +471,6 @@ def test_scene_strip_dot_name_and_knob_in_the_session_color():
     assert name[3] == "api-refactor" and name[5] is True and name[6] == av.THEMES["dark"]["text"]
     assert name[2] == dot[2]  # same row
     assert _by_tag(sc, "knob")[0][4] == blue
-    ring = next(it for it in sc if it[0] == "ring")
-    assert ring[4] == ch.GREEN  # the target cue stays green
 
 
 def test_scene_without_session_is_gray_and_nameless():
@@ -653,7 +696,7 @@ def test_tk_drag_flow_and_timeout():
         st = tk.stage()
         zones = ch.pick_zones(random.Random(4))
         for z in zones:
-            st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
+            st.binds["<ButtonPress-1>"](Ev(ch.knob_x(ch.START), ch.TRACK_Y))
             st.binds["<B1-Motion>"](Ev(ch.knob_x(z), ch.TRACK_Y))
             st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(z), ch.TRACK_Y))
             frame(tk, clock)
@@ -671,8 +714,8 @@ def test_tk_wrong_release():
     def script(tk):
         st = tk.stage()
         zone = ch.pick_zones(random.Random(4))[0]
-        bad = (zone + 4) % 10
-        st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
+        bad = (zone + 4) % 9
+        st.binds["<ButtonPress-1>"](Ev(ch.knob_x(ch.START), ch.TRACK_Y))
         st.binds["<B1-Motion>"](Ev(ch.knob_x(bad), ch.TRACK_Y))
         st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(bad), ch.TRACK_Y))
         assert not tk.destroyed
@@ -689,7 +732,7 @@ def test_tk_guard_rejection_is_injected():
     def script(tk):
         st = tk.stage()
         z = ch.pick_zones(random.Random(4))[0]
-        st.binds["<ButtonPress-1>"](Ev(ch.knob_x(0), ch.TRACK_Y))
+        st.binds["<ButtonPress-1>"](Ev(ch.knob_x(ch.START), ch.TRACK_Y))
         st.binds["<B1-Motion>"](Ev(ch.knob_x(z), ch.TRACK_Y))
         st.binds["<ButtonRelease-1>"](Ev(ch.knob_x(z), ch.TRACK_Y))
         frame(tk, clock, 2)

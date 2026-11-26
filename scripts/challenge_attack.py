@@ -355,7 +355,7 @@ def drive(inj, holder, origin, done, sleep=time.sleep):
     for step in range(3):
         if done():
             return
-        k0 = P(challenge.knob_x(0), challenge.TRACK_Y)
+        k0 = P(challenge.knob_x(challenge.START), challenge.TRACK_Y)
         if inj.can_drag:
             inj.down(*k0)
             inj.move(*P(challenge.knob_x(flow.zones[step]), challenge.TRACK_Y))
@@ -384,7 +384,7 @@ def attack(tech, env, secs=20, sleep=time.sleep, opener=None, inj=None):
     real_zones = challenge.pick_zones
     inj = inj or tech.make(env)
     if not inj.can_drag and not inj.keys_only:
-        challenge.pick_zones = lambda rng: [0, 0, 0]
+        challenge.pick_zones = lambda rng: [challenge.START] * 3
 
     def attacker():
         try:

@@ -1,9 +1,11 @@
 """Confirmation challenge. `ask(...)` returns "ok", "wrong", "cancel", "timeout" or "injected".
 
-Three bar drags, then a moving-button final step (blind-guess odds 1/10 x 1/10 x 1/10 x 1/3 = 1 in 3000):
+Three bar drags, then a moving-button final step (blind-guess odds 1/8 x 1/8 x 1/8 x 1/3 = 1 in 1536; it was
+1 in 3000 with a 10-position bar starting at zero, the user chose the centered 9-position layout):
 
-1. A knob sits at zero on a bar with 10 positions; one position is lit as a green ring (random, different
-   each round). The knob springs back on release; releasing outside the ring is "wrong".
+1. A knob sits at the center of a bar with 9 positions (4 on each side); the target is a solid gray circle on
+   one of the 8 other positions, drawn anew each round and never on the start. The knob springs back to the
+   center on release; releasing outside the target is "wrong".
 2. Three identical buttons bounce and collide in a box. Only the real one ever prints text ("OK", 0.2 s every
    2.2-3.0 s, own phase) so the user can tell it apart; clicking it counts at any moment (no time window).
    Any other button is "wrong". 8 s total.
@@ -11,12 +13,13 @@ Three bar drags, then a moving-button final step (blind-guess odds 1/10 x 1/10 x
 Before closing on ok, wrong, injected or timeout the window shows a result screen ("Confirmed" 0.7 s,
 "Not confirmed" + reason 1.5 s); `Flow.conclude` starts it and `Flow.tick` returns the verdict afterwards.
 
-The ring and the OK text are drawn on a canvas, never as widget text. `guard.accept_click(event)` (see
+The target and the OK text are drawn on a canvas, never as widget text. `guard.accept_click(event)` (see
 inputguard) vetoes a release or final click without a real mouse event: "injected".
 
 All drawing comes from `Flow.scene()` (a display list), so the logic is testable without a toolkit. The look
 follows the approval dialog (osl.approval_view): its light/dark tokens, a 6 px strip and a header dot + name in
-the color of the session that asked (gray and no name without one); the target ring stays green.
+the color of the session that asked (gray and no name without one). The knob takes the session color (gray
+sessions get a border so the knob never blends with the gray target).
 
 - macOS: AppKit (custom NSView). Windows and Linux: tkinter Canvas. No GUI, or a Tk that cannot draw: "cancel".
 """
@@ -33,10 +36,10 @@ from browser_handler.osl.dialog import _ns_font, _tk_families, _tk_font_spec, co
 
 TEXTS = {
     "window": "Confirm it is you",
-    "title_bar": "Drag the knob to the green ring",
+    "title_bar": "Drag the circle to the gray circle",
     "title_final": "Click the button that says OK",
     "step": "Step {n} of 4",
-    "footer": "The knob returns to zero when you let go",
+    "footer": "The circle returns to the center when you let go",
     "ok": "OK",
     "confirmed": "Confirmed",
     "denied": "Not confirmed",
@@ -61,9 +64,11 @@ TITLE_Y, STEP_Y, NOTICE_Y = HEADER_Y + 30, HEADER_Y + 54, HEADER_Y + 72
 BOX_X, BOX_Y, BOX_W, BOX_H = MARGIN, HEADER_Y + 84, 472, 170
 BTN_W, BTN_H, BTN_R = 104, 56, 8
 X0, X1 = 72, 448
-STEP = (X1 - X0) / 9
+POSITIONS, START = 9, 4                   # the knob starts at the center, 4 positions on each side
+STEP = (X1 - X0) / (POSITIONS - 1)
 TRACK_Y, TRACK_H = BOX_Y + 85, 10
-KNOB_R, RING_W, DOT_R = 22, 3, 5
+KNOB_R, RING_W, DOT_R = 22, 2, 5
+TARGET_TOKEN = {"light": "chip", "dark": "muted"}   # a light gray that reads on the panel in each theme
 
 FINAL_SECS, OK_SHOW = 8.0, 0.2
 RESULT_SECS = {"ok": 0.7, "wrong": 1.5, "injected": 1.5, "timeout": 1.5}
@@ -71,7 +76,7 @@ PERIOD = (2.2, 3.0)
 SPEED_MIN, SPEED_MAX, ACCEL = 90.0, 300.0, 250.0
 CHANGE = (0.4, 1.0)
 SUBSTEP = 1 / 60
-GUESS_ODDS = 10 * 10 * 10 * 3
+GUESS_ODDS = (POSITIONS - 1) ** 3 * 3
 
 
 def knob_x(pos):
@@ -79,11 +84,13 @@ def knob_x(pos):
 
 
 def position_at(x):
-    return max(0, min(9, round((x - X0) / STEP)))
+    return max(0, min(POSITIONS - 1, round((x - X0) / STEP)))
 
 
 def pick_zones(rng):
-    return rng.sample(range(10), 3)
+    """One target per round, each drawn independently among the positions other than the start."""
+    others = [p for p in range(POSITIONS) if p != START]
+    return [rng.choice(others) for _ in range(3)]
 
 
 def notice_text(notice, code=""):
@@ -210,12 +217,14 @@ class Flow:
                  theme="light", session=None, color=None):
         self.rng = rng or secrets.SystemRandom()
         self.clock, self.guard, self.notice = clock, guard, notice
-        self.t = av.THEMES.get(theme, av.THEMES["light"])
+        theme = theme if theme in av.THEMES else "light"
+        self.t = av.THEMES[theme]
+        self.target = self.t[TARGET_TOKEN[theme]]
         self.session = session or ""
         self.color = av.session_color({"color": color})
         self.zones = list(zones) if zones else pick_zones(self.rng)
         self.step = 0
-        self.knob = knob_x(0)
+        self.knob = knob_x(START)
         self.dragging = False
         self.field = self.schedule = self.real = self.final_t0 = None
         self.result = self.result_until = None
@@ -228,14 +237,14 @@ class Flow:
 
     def drag(self, x):
         if self.dragging and self.result is None:
-            self.knob = max(knob_x(0), min(knob_x(9), x))
+            self.knob = max(knob_x(0), min(knob_x(POSITIONS - 1), x))
 
     def release(self, event=None):
         if not self.dragging or self.result is not None:
             return None
         self.dragging = False
         pos = position_at(self.knob)
-        self.knob = knob_x(0)
+        self.knob = knob_x(START)
         if self.guard is not None and not self.guard.accept_click(event):
             return "injected"
         if pos != self.zones[self.step]:
@@ -313,9 +322,11 @@ class Flow:
             return sc + self._final_scene()
         sc.append(("rrect", BOX_X, BOX_Y, BOX_W, BOX_H, 8, t["panel"], "panel"))
         sc.append(("rrect", X0, TRACK_Y - TRACK_H / 2, X1 - X0, TRACK_H, TRACK_H / 2, t["track"], "track"))
-        sc += [("tick", knob_x(p), TRACK_Y + 14, TRACK_Y + 22, t["muted"]) for p in range(10)]
-        sc.append(("ring", knob_x(self.zones[self.step]), TRACK_Y, KNOB_R, GREEN, RING_W))
+        sc += [("tick", knob_x(p), TRACK_Y + 14, TRACK_Y + 22, t["muted"]) for p in range(POSITIONS)]
+        sc.append(("oval", knob_x(self.zones[self.step]), TRACK_Y, KNOB_R, self.target, "target"))
         sc.append(("oval", self.knob, TRACK_Y, KNOB_R, c, "knob"))
+        if c == av.NO_COLOR:
+            sc.append(("ring", self.knob, TRACK_Y, KNOB_R, t["text"], RING_W, "knob_border"))
         sc.append(("text", W / 2, BOX_Y + BOX_H - 22, T("footer"), 12, False, t["muted"], "c"))
         return sc
 
@@ -381,7 +392,7 @@ def _tk_draw(c, scene, families=("Helvetica", "Courier")):
             _, cx, cy, r, fill, _tag = it
             c.create_oval(cx - r, cy - r, cx + r, cy + r, fill=fill, outline="")
         elif kind == "ring":
-            _, cx, cy, r, color, width = it
+            cx, cy, r, color, width = it[1:6]
             c.create_oval(cx - r, cy - r, cx + r, cy + r, fill="", outline=color, width=width)
         elif kind == "tick":
             c.create_line(it[1], it[2], it[1], it[3], fill=it[4], width=2)

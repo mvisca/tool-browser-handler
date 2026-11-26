@@ -98,8 +98,8 @@ def test_drive_beats_unguarded_flow_with_layout_knowledge():
     assert inj.verdict == "ok"
 
 
-def test_drive_click_only_needs_zone_zero():
-    flow = challenge.Flow(secs=60, zones=[0, 0, 0])
+def test_drive_click_only_needs_the_target_on_the_start():
+    flow = challenge.Flow(secs=60, zones=[challenge.START] * 3)
     inj = Rec(flow, can_drag=False)
     ca.drive(inj, {"flow": flow}, (100, 50), lambda: inj.verdict, sleep=lambda s: None)
     assert inj.verdict == "ok"
