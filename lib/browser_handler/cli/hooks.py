@@ -1,5 +1,5 @@
-"""Claude Code hooks: session-start, session-end (read the hook JSON from stdin) and _reap (detached,
-after a session closes)."""
+"""Claude Code hooks: session-start, session-end, user-prompt, turn-end (read the hook JSON from stdin) and _reap
+(detached, after a session closes)."""
 import contextlib
 import json
 import os
@@ -97,8 +97,13 @@ def session_start(args, cfg=None, stdin=None, source=None):
         if first and first[0] == str(apid):
             with contextlib.suppress(OSError):
                 os.remove(path)
+    from . import restart
+    shell = os.environ.get("BROWSER_HANDLER_WRAPPED", "")
+    # only the shell that launched this claude (a nested claude inherits its parent's variable)
+    wrapped = shell.isdigit() and procs.parent_pid(apid, source=source) == int(shell)
     with open(os.path.join(cfg.sessions, sid), "w", encoding="utf-8") as f:
-        f.write(f"{apid} {atype} {cwd}\n")
+        f.write(f"{apid} {atype} {cwd}\n" + (f"wrapped {shell}\n" if wrapped else ""))
+    restart.set_activity(cfg, apid, "idle")
     prune_logs(cfg)
     if _no_default(cfg):
         from . import instances as inst
@@ -108,7 +113,12 @@ def session_start(args, cfg=None, stdin=None, source=None):
 
 def spawn_reap(cfg, apid):
     """Launches `_reap <apid>` detached, output appended to $STATE/reap.log."""
-    cmd = [sys.executable, "-m", "browser_handler.cli", "_reap", str(apid or "")]
+    spawn_cli(cfg, ["_reap", str(apid or "")], "reap.log")
+
+
+def spawn_cli(cfg, args, log_name):
+    """Runs `browser-handler <args>` detached (own session), output appended to $STATE/<log_name>."""
+    cmd = [sys.executable, "-m", "browser_handler.cli", *args]
     env = dict(os.environ)
     env["PYTHONPATH"] = PKG_PARENT + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     kw = {}
@@ -116,7 +126,8 @@ def spawn_reap(cfg, apid):
         kw["creationflags"] = subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kw["start_new_session"] = True
-    with open(os.path.join(cfg.state_dir, "reap.log"), "ab") as log:
+    os.makedirs(cfg.state_dir, exist_ok=True)
+    with open(os.path.join(cfg.state_dir, log_name), "ab") as log:
         subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log, env=env, close_fds=True, **kw)
 
 
@@ -143,7 +154,40 @@ def session_end(args, cfg=None, stdin=None, source=None, spawn=None):
     if not apid:
         found = _agent(cfg, source)
         apid = str(found[0]) if found else ""
+    if apid.isdigit():
+        from . import restart
+        restart.forget(cfg, apid)
     (spawn or spawn_reap)(cfg, apid)
+    return 0
+
+
+def user_prompt(args, cfg=None, stdin=None, source=None):
+    """UserPromptSubmit: the session is busy (a --when-idle restart waits for the Stop hook)."""
+    cfg = cfg or load_config()
+    if stdin is None:
+        _read_stdin()
+    found = _agent(cfg, source)
+    if found:
+        from . import restart
+        restart.set_activity(cfg, found[0], "busy")
+    return 0
+
+
+def turn_end(args, cfg=None, stdin=None, source=None, spawn=None):
+    """Stop: the session is idle; runs a pending --when-idle restart detached so the hook returns at once."""
+    cfg = cfg or load_config()
+    if stdin is None:
+        _read_stdin()
+    found = _agent(cfg, source)
+    if not found:
+        return 0
+    from . import restart
+    pid = found[0]
+    restart.set_activity(cfg, pid, "idle")
+    color = restart.take_pending(cfg, pid)
+    if color is not None:
+        args = ["restart-session", "--pid", str(pid)] + (["--color", color] if color else [])
+        (spawn or (lambda c, a: spawn_cli(c, a, "restart.log")))(cfg, args)
     return 0
 
 

@@ -59,7 +59,11 @@ def test_hooks_use_plugin_root_and_known_commands():
         assert sub in cli_commands(), sub
         assert h["timeout"] == 10
         seen.setdefault(event, []).append(sub)
-    assert seen == {"SessionStart": ["bootstrap", "session-start"], "SessionEnd": ["session-end"]}
+    assert seen == {"SessionStart": ["bootstrap", "session-start"], "SessionEnd": ["session-end"],
+                    "UserPromptSubmit": ["user-prompt"], "Stop": ["turn-end"]}
+    from browser_handler.cli.setup import HOOKS
+    assert {(e, s[0]) for e, s in seen.items() if e != "SessionStart"} | {("SessionStart", "session-start")} \
+        == set(HOOKS)  # a manual install (setup) registers the same hooks
 
 
 def test_mcp_json():
