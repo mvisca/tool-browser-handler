@@ -44,18 +44,28 @@ Options:
                                         return immediately. With
                                         --resume <session-id>, continues that
                                         session in the background under the same
+  --cloud [description|session_id|url]  Create a cloud session with the given
+                                        description, or attach to an existing
   -c, --continue                        Continue the most recent conversation in
                                         the current directory
   -d, --debug [filter]                  Enable debug mode with optional category
                                         filtering (e.g., "api,hooks" or
                                         "!1p,!file")
+  --desktop                             Open in the Claude Desktop app instead
+                                        of the terminal (with --continue or
   --fork-session                        When resuming, create a new session ID
+  --from-pr [value]                     Resume a session linked to a PR by PR
+                                        number/URL, or open interactive picker
   --model <model>                       Model for the current session. Provide
   -n, --name <name>                     Set a display name for this session
   -p, --print                           Print response and exit (useful for
   -r, --resume [value]                  Resume a conversation by session ID, or
   --session-id <uuid>                   Use a specific session ID for the
+  --teleport [session]                  Resume a teleport session, optionally
+                                        specify session ID
   --verbose                             Override verbose mode setting from
+  -w, --worktree [name]                 Create a new git worktree for this
+                                        session (optionally specify a name)
 
 Commands:
   doctor                                Check the health of your Claude Code
@@ -213,6 +223,20 @@ def test_ready_wait_override_shortens_the_wait(run_wrapped, shell):
     (["--verbose", "--", "--model", "opus", "do X"], ["--verbose"]),
     (["--", "-do X"], []),
     (["-r", "old", "--session-id", SID, "--fork-session", "--session-id=x", "do X"], []),
+    # options that change where or how the session runs: dropped with their value, per --help
+    (["-w", "--verbose", "do X"], ["--verbose"]),
+    (["-w", "wt", "--verbose", "do X"], ["--verbose"]),
+    (["--worktree", "wt", "--model", "opus"], ["--model", "opus"]),
+    (["--worktree=wt", "--verbose"], ["--verbose"]),
+    (["--bg", "--verbose", "do X"], ["--verbose"]),
+    (["--background", "--verbose"], ["--verbose"]),
+    (["--teleport", "s1", "--verbose"], ["--verbose"]),
+    (["--teleport", "--verbose"], ["--verbose"]),
+    (["--from-pr", "123", "--verbose"], ["--verbose"]),
+    (["--from-pr=123", "--verbose"], ["--verbose"]),
+    (["--cloud", "fix it", "--verbose"], ["--verbose"]),
+    (["--cloud", "--verbose"], ["--verbose"]),
+    (["--desktop", "--verbose", "do X"], ["--verbose"]),
 ])
 def test_relaunch_drops_positional_prompt(run_wrapped, shell, args, kept, tmp_path):
     p, calls, _ = run_wrapped(shell, *args, record=f"{SID} orange NOW")

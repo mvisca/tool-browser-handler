@@ -11,7 +11,8 @@
 # .ready and deletes the record when it uses it or gives up on it (a later rename by the writer then fails).
 #
 # Relaunch args: the original options (with their values, learnt from `claude --help`, asked only on relaunch)
-# minus -c/-r/-p and the session-id ones; positional args (the prompt) and everything after `--` are never
+# minus -c/-r/-p, the session-id ones and those that move the session elsewhere (-w, --bg, --teleport,
+# --from-pr, --cloud, --desktop); positional args (the prompt) and everything after `--` are never
 # resent. If --help fails, takes over 3 s or lists no option: only --resume <sid>.
 # BROWSER_HANDLER_WRAP_READY_WAIT / BROWSER_HANDLER_WRAP_HELP_WAIT override both waits (tenths of a second).
 
@@ -40,6 +41,12 @@ function claude {
             -c|--continue|-p|--print|--resume=*|--fork-session|--session-id=*) ;;
             -r|--resume) want=x ;;
             --session-id) want=d ;;
+            -w|--worktree|--bg|--background|--teleport|--from-pr|--cloud|--desktop)
+              case "$req" in
+                *" $a "*) want=d ;;
+                *) case "$opt" in *" $a "*) want=x ;; esac ;;
+              esac ;;
+            --worktree=*|--teleport=*|--from-pr=*|--cloud=*) ;;
             --*=*) keep+=("$a") ;;
             -?*)
               keep+=("$a")
