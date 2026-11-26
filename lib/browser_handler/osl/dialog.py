@@ -1,8 +1,9 @@
 """N/Y/A approval dialog per OS, with timeout. Every backend returns "N", "Y" or "A"; closing the
 window, Escape, the timeout or any failure is "N".
 
-- macOS: native AppKit dialog with n/y/a keys (in a subprocess: `python -m browser_handler.osl.dialog`),
-  then AppleScript `display dialog` as fallback.
+- macOS (in a subprocess: `python -m browser_handler.osl.dialog`): the refined AppKit window drawing
+  osl.approval_view when a structured request is given, else (or if it cannot be built) a native NSAlert; both
+  with n/y/a keys. AppleScript `display dialog` as the last fallback.
 - Linux: tkinter with the input guard when X11 and the guard work, else zenity, kdialog, tkinter (the
   first one installed; if it cannot start, the next).
 - Windows: tkinter (bundled with Python).
@@ -13,6 +14,7 @@ check that Y and A come from real input; a rejected one is answered "injected". 
 
 Backends take injectable `run` (subprocess.run-like), `which` and `tkmod` so they are testable anywhere.
 """
+import json
 import math
 import os
 import shutil
@@ -21,6 +23,7 @@ import sys
 import time
 
 from browser_handler.osl import platform_key
+from browser_handler.osl.appearance import appearance
 from browser_handler.osl.guard_sources import make_source
 from browser_handler.osl.inputguard import Guard
 
@@ -113,12 +116,12 @@ def applescript(plain, give_up, buttons=None):
             'return text 1 of (button returned of r)')
 
 
-def macos(head, body, secs, run=subprocess.run, sound=True, buttons=None):
+def macos(head, body, secs, run=subprocess.run, sound=True, buttons=None, request=None):
     """N/Y/A, or "injected"; use `macos_guarded` to know whether the input guard was in play."""
-    return macos_guarded(head, body, secs, run=run, sound=sound, buttons=buttons)[0]
+    return macos_guarded(head, body, secs, run=run, sound=sound, buttons=buttons, request=request)[0]
 
 
-def macos_guarded(head, body, secs, run=subprocess.run, sound=True, buttons=None):
+def macos_guarded(head, body, secs, run=subprocess.run, sound=True, buttons=None, request=None):
     if sound:
         try:
             subprocess.Popen(["afplay", "/System/Library/Sounds/Glass.aiff"],
@@ -127,9 +130,13 @@ def macos_guarded(head, body, secs, run=subprocess.run, sound=True, buttons=None
             pass
     lib = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [lib, os.environ.get("PYTHONPATH")])))
+    cmd = [sys.executable, "-m", "browser_handler.osl.dialog", head, body, str(secs), *(buttons or ())]
+    kw = {}
+    if request is not None:  # the refined window: the structured request goes on stdin
+        cmd.insert(3, "--request")
+        kw["input"] = json.dumps(request)
     try:
-        r = run([sys.executable, "-m", "browser_handler.osl.dialog", head, body, str(secs), *(buttons or ())],
-                capture_output=True, text=True, timeout=secs + 10, env=env)
+        r = run(cmd, capture_output=True, text=True, timeout=secs + 10, env=env, **kw)
         words = (r.stdout or "").split()
         if words and words[0] == "injected":
             return "injected", True
@@ -223,13 +230,234 @@ def appkit(head, body, secs, buttons=None, guard=None):
     return letter
 
 
+class BuildFailed(Exception):
+    """The refined window could not be built (nothing was shown): the caller falls back to the NSAlert."""
+
+
+_APPKIT_NAMES = ("NSApplication", "NSEvent", "NSWindow", "NSView", "NSColor", "NSBezierPath", "NSFont",
+                 "NSString", "NSTimer", "NSRunLoop", "NSObject", "NSAppearance", "NSMakeRect", "NSMakePoint",
+                 "NSModalPanelRunLoopMode", "NSKeyDownMask")
+_CODES = {"N": 1000, "Y": 1001, "A": 1002}
+
+
+def _load_appkit():
+    import types
+
+    import AppKit
+    import Foundation
+    return types.SimpleNamespace(**{n: getattr(AppKit, n, None) or getattr(Foundation, n)
+                                    for n in _APPKIT_NAMES})
+
+
+def _ns_color(ak, hexcolor, alpha=1.0):
+    r, g, b = (int(hexcolor[i:i + 2], 16) / 255 for i in (1, 3, 5))
+    return ak.NSColor.colorWithSRGBRed_green_blue_alpha_(r, g, b, alpha)
+
+
+def _ns_font(ak, size, bold, family):
+    weight = 0.3 if bold else 0.0  # semibold / regular
+    try:
+        if family == "mono":
+            return ak.NSFont.monospacedSystemFontOfSize_weight_(size, weight)
+        return ak.NSFont.systemFontOfSize_weight_(size, weight)
+    except Exception:
+        return ak.NSFont.boldSystemFontOfSize_(size) if bold else ak.NSFont.systemFontOfSize_(size)
+
+
+def _view_measure(ak):
+    """approval_view `measure` with the real font metrics."""
+    def measure(text, size, bold=False, family="sans"):
+        attrs = {"NSFont": _ns_font(ak, size, bold, family)}
+        return float(ak.NSString.stringWithString_(text).sizeWithAttributes_(attrs).width)
+    return measure
+
+
+def _rrect(ak, x, y, w, h, r, fill=None, stroke=None):
+    r = max(0, min(r, w / 2, h / 2))
+    if fill:
+        _ns_color(ak, fill).set()
+        ak.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(ak.NSMakeRect(x, y, w, h), r, r).fill()
+    if stroke:
+        path = ak.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+            ak.NSMakeRect(x + 0.5, y + 0.5, w - 1, h - 1), r, r)
+        path.setLineWidth_(1)
+        _ns_color(ak, stroke).set()
+        path.stroke()
+
+
+def _view_draw(ak, scene, pressed=None):
+    """Draw an approval_view display list in a flipped NSView."""
+    for it in scene:
+        kind = it["kind"]
+        if kind == "rect":
+            _ns_color(ak, it["fill"]).set()
+            ak.NSBezierPath.fillRect_(ak.NSMakeRect(it["x"], it["y"], it["w"], it["h"]))
+        elif kind in ("rrect", "button"):
+            _rrect(ak, it["x"], it["y"], it["w"], it["h"], it["r"], it.get("fill"), it.get("stroke"))
+            if kind == "button" and it["key"] == pressed:
+                _ns_color(ak, "#000000", 0.15).set()
+                ak.NSBezierPath.bezierPathWithRoundedRect_xRadius_yRadius_(
+                    ak.NSMakeRect(it["x"], it["y"], it["w"], it["h"]), it["r"], it["r"]).fill()
+        elif kind == "oval":
+            r = it["r"]
+            _ns_color(ak, it["fill"]).set()
+            ak.NSBezierPath.bezierPathWithOvalInRect_(ak.NSMakeRect(it["cx"] - r, it["cy"] - r, 2 * r, 2 * r)).fill()
+        elif kind == "bar":
+            _rrect(ak, it["x"], it["y"], it["w"], it["h"], it["r"], it["track"])
+            if it["fraction"] > 0:
+                _rrect(ak, it["x"], it["y"], it["w"] * it["fraction"], it["h"], it["r"], it["fill"])
+        elif kind == "text" and it["text"]:
+            attrs = {"NSFont": _ns_font(ak, it["size"], it["bold"], it["family"]),
+                     "NSColor": _ns_color(ak, it["color"])}
+            string = ak.NSString.stringWithString_(it["text"])
+            sz = string.sizeWithAttributes_(attrs)
+            x = it["x"] - {"c": sz.width / 2, "e": sz.width}.get(it["anchor"], 0)
+            string.drawAtPoint_withAttributes_(ak.NSMakePoint(x, it["y"] - sz.height / 2), attrs)
+
+
+def appkit_view(request, secs, guard=None, theme="light", ak=None, clock=None):
+    """Refined approval window drawing osl.approval_view: n/y/a keys (Escape → N; "a" only when "always" is
+    offered), no default Enter button, a live countdown that aborts to N after `secs`, above other windows.
+    With a guard, Y and A need a real click or key: else "injected". Raises BuildFailed before showing
+    anything if the window cannot be built."""
+    from browser_handler.osl import approval_view as av
+
+    clock = clock or time.monotonic
+    deadline = clock() + float(secs)
+    by_key, done, pressed = [], [], [None]
+    try:
+        ak = ak or _load_appkit()
+        measure = _view_measure(ak)
+        w, h = av.natural_size(request, measure=measure)
+        offered = {it["key"] for it in av.scene(request, theme, (w, h), measure=measure) if it["kind"] == "button"}
+        keys = {k.lower(): _CODES[k] for k in offered}
+        app = ak.NSApplication.sharedApplication()
+        app.setActivationPolicy_(1)  # accessory
+
+        def finish(code):
+            if not done:
+                done.append(code)
+                app.stopModalWithCode_(code)
+
+        def current():
+            return av.scene(request, theme, (w, h), left=max(0.0, deadline - clock()), total=float(secs),
+                            measure=measure)
+
+        class BHApprovalView(ak.NSView):
+            def isFlipped(self):
+                return True
+
+            def isOpaque(self):
+                return True
+
+            def acceptsFirstMouse_(self, _event):
+                return True
+
+            def drawRect_(self, _rect):
+                _view_draw(ak, current(), pressed[0])
+
+            def bhKey_(self, event):
+                p = self.convertPoint_fromView_(event.locationInWindow(), None)
+                return av.hit(current(), p.x, p.y)
+
+            def mouseDown_(self, event):
+                pressed[0] = self.bhKey_(event)
+                self.setNeedsDisplay_(True)
+
+            def mouseUp_(self, event):
+                key, down, pressed[0] = self.bhKey_(event), pressed[0], None
+                self.setNeedsDisplay_(True)
+                if key is not None and key == down and key in offered:
+                    finish(_CODES[key])
+
+        class BHApprovalTick(ak.NSObject):
+            def fire_(self, _):
+                if clock() >= deadline:
+                    app.abortModal()
+                    return
+                view.setNeedsDisplay_(True)
+
+        view = BHApprovalView.alloc().initWithFrame_(ak.NSMakeRect(0, 0, w, h))
+        window = ak.NSWindow.alloc().initWithContentRect_styleMask_backing_defer_(
+            ak.NSMakeRect(0, 0, w, h), 1 | 1 << 15, 2, False)  # titled + full-size content, buffered
+        window.setTitle_(TITLE)
+        window.setTitlebarAppearsTransparent_(True)
+        window.setTitleVisibility_(1)  # hidden
+        for b in (0, 1, 2):  # close, miniaturize, zoom
+            button = window.standardWindowButton_(b)
+            if button is not None:
+                button.setHidden_(True)
+        window.setAppearance_(ak.NSAppearance.appearanceNamed_(
+            "NSAppearanceNameDarkAqua" if theme == "dark" else "NSAppearanceNameAqua"))
+        window.setContentView_(view)
+        window.setLevel_(3)  # above normal windows
+        window.center()
+        target = BHApprovalTick.alloc().init()
+        timer = ak.NSTimer.timerWithTimeInterval_target_selector_userInfo_repeats_(0.25, target, "fire:", None, True)
+    except Exception as e:
+        raise BuildFailed(str(e)) from e
+
+    def on_key(event):
+        chars = (event.charactersIgnoringModifiers() or "").lower()
+        code = 1000 if event.keyCode() == 53 or chars == "\x1b" else keys.get(chars)
+        if code is None:
+            return event
+        by_key.append(True)
+        finish(code)
+        # With a guard the event goes on, so the source's own monitor records it whatever the monitor order
+        return event if guard is not None else None
+
+    if guard is not None:
+        guard.source.start()
+    try:
+        monitor = ak.NSEvent.addLocalMonitorForEventsMatchingMask_handler_(ak.NSKeyDownMask, on_key)
+        ak.NSRunLoop.currentRunLoop().addTimer_forMode_(timer, ak.NSModalPanelRunLoopMode)
+        app.activateIgnoringOtherApps_(True)
+        window.makeKeyAndOrderFront_(None)
+        r = app.runModalForWindow_(window)
+        timer.invalidate()
+        ak.NSEvent.removeMonitor_(monitor)
+        window.orderOut_(None)
+        letter = {1000: "N", 1001: "Y", 1002: "A"}.get(r, "N")
+        if guard is not None and letter != "N" and not accept(guard, "key" if by_key else "click"):
+            return "injected"
+        return letter
+    finally:
+        if guard is not None:
+            guard.source.stop()
+
+
+def _read_request(stream):
+    try:
+        req = json.loads(stream.read())
+        return req if isinstance(req, dict) else None
+    except Exception:
+        return None
+
+
 def appkit_main(argv=None):
-    """`<headline> <body> <seconds> [labels…]` → prints N/Y/A (plus " guarded" when the input guard vouched
-    for it) or "injected"; exits 1 without output on error (AppleScript fallback)."""
+    """`[--request] <headline> <body> <seconds> [labels…]` → prints N/Y/A (plus " guarded" when the input
+    guard vouched for it) or "injected"; exits 1 without output on error (AppleScript fallback). With
+    --request the structured request (JSON on stdin) is drawn in the refined window; if that window cannot
+    be built, or the request is unreadable, the NSAlert shows head + body instead."""
     argv = sys.argv[1:] if argv is None else argv
+    req = None
+    if argv and argv[0] == "--request":
+        argv = argv[1:]
+        req = _read_request(sys.stdin)
     try:
         guard = make_guard("appkit")
-        ans = appkit(argv[0], argv[1], float(argv[2]), tuple(argv[3:]) or None, guard=guard)
+        labels = tuple(argv[3:]) or None
+        ans = None
+        if req is not None:
+            if labels and len(labels) < 3:
+                req = dict(req, always=None)
+            try:
+                ans = appkit_view(req, float(argv[2]), guard=guard, theme=appearance())
+            except BuildFailed:
+                ans = None
+        if ans is None:
+            ans = appkit(argv[0], argv[1], float(argv[2]), labels, guard=guard)
         print(ans + (" guarded" if guard is not None and ans in LETTERS else ""))
     except Exception:
         return 1
@@ -369,7 +597,7 @@ def ask_guarded(head, body, secs, platform=None, which=shutil.which, run=subproc
         make_guard = lambda backend: globals()["make_guard"](backend) if real else None  # noqa: E731
     try:
         if key == "darwin":
-            ans, guarded = macos_guarded(head, body, secs, run=run, sound=sound, buttons=buttons)
+            ans, guarded = macos_guarded(head, body, secs, run=run, sound=sound, buttons=buttons, request=request)
             return ("injected" if ans == "injected" else _letter(ans)), guarded
         if key == "windows":
             guard = make_guard("tkinter")
