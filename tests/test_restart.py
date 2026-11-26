@@ -168,7 +168,25 @@ def test_refuses_without_transcript(cfg, fake_claude, capsys):
     register(cfg, pid, shell=os.getpid())
     os.remove(transcript(cfg))
     assert restart.restart_session(["--pid", str(pid), "--color", "red"], cfg=cfg) == 1
-    assert "transcript" in capsys.readouterr().err and pid_alive(pid)
+    err = capsys.readouterr().err
+    assert "transcript" in err and "--when-idle" in err and pid_alive(pid)
+    assert not os.path.exists(os.path.join(cfg.state_dir, "restart-pending", str(pid)))
+
+
+@posix
+def test_when_idle_without_transcript_defers_to_first_turn(cfg, fake_claude, monkeypatch, capsys):
+    # browser opened at MCP start: no message yet, so no transcript; the session counts as idle
+    pid, _ = fake_claude()
+    register(cfg, pid, shell=os.getpid(), frame="green")
+    os.remove(transcript(cfg))
+    restart.set_activity(cfg, pid, "idle")
+    assert restart.restart_session(["--pid", str(pid), "--when-idle"], cfg=cfg) == 0
+    assert "first turn" in capsys.readouterr().out
+    assert pid_alive(pid) and not os.path.exists(os.path.join(cfg.state_dir, "restart", str(os.getpid())))
+    spawned = []
+    monkeypatch.setattr(hooks, "_agent", lambda c, source=None: (pid, "claude"))
+    hooks.turn_end([], cfg=cfg, stdin=json.dumps({"session_id": SID}), spawn=lambda c, a: spawned.append(a))
+    assert spawned == [["restart-session", "--pid", str(pid), "--color", "green"]]
 
 
 def test_bad_arguments(cfg, capsys):
