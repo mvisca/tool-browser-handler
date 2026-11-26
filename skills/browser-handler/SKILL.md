@@ -96,11 +96,11 @@ Handled automatically (no action): instances whose session died are collected by
 Draft an issue when: a `doctor` FAIL is not covered by the table above, the same failure persists after `doctor --fix`, or the user suggests an improvement. Publishing is outward-facing: never run `gh issue create` without the user's explicit OK.
 
 1. `browser-handler doctor --report --output <file>`: anonymized Markdown (no home paths, session names, URLs/hostnames, usernames or tab titles). Check it before showing it.
-2. `gh issue list --repo mvisca-tfs/tool-browser-handler --search '<key words>'`: if an open issue matches, point the user to it instead of creating one.
+2. `gh issue list --repo mvisca/tool-browser-handler --search '<key words>'`: if an open issue matches, point the user to it instead of creating one.
 3. Show the user the draft (title + body from the report) and ask whether to publish.
-4. Only if they agree: `gh issue create --repo mvisca-tfs/tool-browser-handler --title '<title>' --body-file <file>`.
+4. Only if they agree: `gh issue create --repo mvisca/tool-browser-handler --title '<title>' --body-file <file>`.
 
-Without `gh` or access to the repo: show the report and give https://github.com/mvisca-tfs/tool-browser-handler/issues/new for the user to open manually.
+Without `gh` or access to the repo: show the report and give https://github.com/mvisca/tool-browser-handler/issues/new for the user to open manually.
 
 ## 6. Limits (non-negotiable)
 

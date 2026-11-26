@@ -157,8 +157,8 @@ usernames, session names, URLs/hostnames and tab titles are redacted. Nothing
 is sent anywhere. When `doctor` shows a failure the skill does not cover, or
 you suggest an improvement, the agent drafts an issue from the report, searches
 open issues first and asks for your approval before running `gh issue create`
-on `mvisca-tfs/tool-browser-handler`. Without `gh`, open
-<https://github.com/mvisca-tfs/tool-browser-handler/issues/new> and paste the
+on `mvisca/tool-browser-handler`. Without `gh`, open
+<https://github.com/mvisca/tool-browser-handler/issues/new> and paste the
 report.
 
 ## Instances and profiles
