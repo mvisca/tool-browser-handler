@@ -24,9 +24,64 @@ SHELLS = [
 
 # Logs argv and BROWSER_HANDLER_WRAPPED; on its first run, plays the restart command: writes FAKE_RECORD as the
 # record for the wrapper's shell, ready (FAKE_READY=now), never (never) or after a delay (seconds).
+# `claude --help` (logged to FAKE_LOG.help, never to FAKE_LOG) prints HELP; FAKE_HELP=fail exits 1 after
+# printing it, hang never ends, empty prints no option.
+HELP = """Usage: claude [options] [command] [prompt]
+
+Claude Code - starts an interactive session by default, use -p/--print for
+non-interactive output
+
+Arguments:
+  prompt                                Your prompt
+
+Options:
+  --add-dir <directories...>            Additional directories to allow tool
+                                        access to
+  --allowedTools, --allowed-tools <tools...>
+      Comma or space-separated list of tool names to allow (e.g. "Bash(git *)
+      Edit")
+  --bg, --background                    Start the session in the background and
+                                        return immediately. With
+                                        --resume <session-id>, continues that
+                                        session in the background under the same
+  --cloud [description|session_id|url]  Create a cloud session with the given
+                                        description, or attach to an existing
+  -c, --continue                        Continue the most recent conversation in
+                                        the current directory
+  -d, --debug [filter]                  Enable debug mode with optional category
+                                        filtering (e.g., "api,hooks" or
+                                        "!1p,!file")
+  --desktop                             Open in the Claude Desktop app instead
+                                        of the terminal (with --continue or
+  --fork-session                        When resuming, create a new session ID
+  --from-pr [value]                     Resume a session linked to a PR by PR
+                                        number/URL, or open interactive picker
+  --model <model>                       Model for the current session. Provide
+  -n, --name <name>                     Set a display name for this session
+  -p, --print                           Print response and exit (useful for
+  -r, --resume [value]                  Resume a conversation by session ID, or
+  --session-id <uuid>                   Use a specific session ID for the
+  --teleport [session]                  Resume a teleport session, optionally
+                                        specify session ID
+  --verbose                             Override verbose mode setting from
+  -w, --worktree [name]                 Create a new git worktree for this
+                                        session (optionally specify a name)
+
+Commands:
+  doctor                                Check the health of your Claude Code
+"""
+
 FAKE_CLAUDE = r"""
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 log = os.environ["FAKE_LOG"]
+if sys.argv[1:] == ["--help"]:
+    with open(log + ".help", "a") as f:
+        f.write("help\n")
+    mode = os.environ.get("FAKE_HELP", "ok")
+    if mode == "hang":
+        time.sleep(60)
+    print("Usage: claude [options]\n\nArguments:\n  prompt  Your prompt" if mode == "empty" else HELP)
+    sys.exit(1 if mode == "fail" else 0)
 first = not os.path.exists(log)
 with open(log, "a") as f:
     f.write(json.dumps({"argv": sys.argv[1:], "wrapped": os.environ.get("BROWSER_HANDLER_WRAPPED")}) + "\n")
@@ -52,19 +107,20 @@ sys.exit(int(os.environ.get("FAKE_RC", "0")) if first else 0)
 def run_wrapped(tmp_path):
     fake = tmp_path / "fakebin"
     fake.mkdir()
-    write_fake(fake, "claude", FAKE_CLAUDE)
+    write_fake(fake, "claude", f"HELP = {HELP!r}\n" + FAKE_CLAUDE)
     state = tmp_path / "state"
     log = tmp_path / "claude.log"
 
-    def run(shell, *args, record=None, ready="now", rc=0, prelude=""):
+    def run(shell, *args, record=None, ready="now", rc=0, prelude="", help="ok", env_extra=None):
         env = {"PATH": f"{fake}{os.pathsep}/usr/bin:/bin", "HOME": str(tmp_path), "FAKE_LOG": str(log),
-               "BROWSER_HANDLER_STATE_DIR": str(state), "FAKE_RC": str(rc), "FAKE_READY": ready}
+               "BROWSER_HANDLER_STATE_DIR": str(state), "FAKE_RC": str(rc), "FAKE_READY": ready,
+               "FAKE_HELP": help, **(env_extra or {})}
         if record:
             env["FAKE_RECORD"] = record
         script = (f'{prelude}\n. "{WRAP}"\nclaude "$@"\nrc=$?\n'
                   'echo "rc=$rc pid=$$ leaked=${BROWSER_HANDLER_WRAPPED-unset}"')
         argv = [shutil.which(shell), "-f" if shell == "zsh" else "--norc", "-c", script, "wrap", *args]
-        p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=30)
+        p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=90)
         calls = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         return p, calls, state / "restart"
     return run
@@ -101,9 +157,13 @@ def test_fresh_ready_record_relaunches_with_resume_and_filtered_args(run_wrapped
     assert t["leaked"] == "unset"
 
 
+# Timing: the waits are counted sleeps, so load only makes them longer. Tests assert lower bounds only (the
+# upper bound is the subprocess timeout) and widen the wait through BROWSER_HANDLER_WRAP_READY_WAIT (tenths of a
+# second) where a slow writer must still be caught.
 @pytest.mark.parametrize("shell", SHELLS)
 def test_ready_arriving_late_still_relaunches(run_wrapped, shell):
-    p, calls, _ = run_wrapped(shell, record=f"{SID} blue NOW", ready="1")
+    p, calls, _ = run_wrapped(shell, record=f"{SID} blue NOW", ready="1",
+                              env_extra={"BROWSER_HANDLER_WRAP_READY_WAIT": "150"})
     assert [c["argv"] for c in calls] == [[], ["--resume", SID]]
 
 
@@ -126,13 +186,91 @@ def test_bad_record_never_relaunches(run_wrapped, shell, record):
 
 
 @pytest.mark.parametrize("shell", SHELLS)
-def test_never_ready_gives_up_after_3s(run_wrapped, shell):
+@pytest.mark.parametrize("wait", [None, "x1"])  # default, and a bad override falls back to the default
+def test_never_ready_gives_up_after_3s(run_wrapped, shell, wait):
     t0 = time.monotonic()
-    p, calls, restart = run_wrapped(shell, record=f"{SID} orange NOW", ready="never", rc=2)
-    assert 2.5 < time.monotonic() - t0 < 10
+    p, calls, restart = run_wrapped(shell, record=f"{SID} orange NOW", ready="never", rc=2,
+                                    env_extra={"BROWSER_HANDLER_WRAP_READY_WAIT": wait} if wait else None)
+    assert time.monotonic() - t0 >= 3
     assert len(calls) == 1 and tail(p)["rc"] == "2"
     assert p.stderr == ""
     assert os.listdir(restart) == []
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_ready_wait_override_shortens_the_wait(run_wrapped, shell):
+    p, calls, restart = run_wrapped(shell, record=f"{SID} orange NOW", ready="never",
+                                    env_extra={"BROWSER_HANDLER_WRAP_READY_WAIT": "2"})
+    assert len(calls) == 1 and p.stderr == "" and os.listdir(restart) == []
+
+
+# --- relaunch never resends a prompt (options learnt from `claude --help`) ----------------------------
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("args, kept", [
+    (["do X"], []),
+    (["--model", "opus", "do X"], ["--model", "opus"]),
+    (["do X", "--verbose"], ["--verbose"]),
+    (["-n", "my name", "do X", "--model", "opus", "and Y"], ["-n", "my name", "--model", "opus"]),
+    (["--name", "-dash value", "do X"], ["--name", "-dash value"]),  # a required value is taken as is
+    (["--model=opus", "do X"], ["--model=opus"]),
+    (["-d", "api", "do X"], ["-d", "api"]),  # optional value taken when it is not an option
+    (["--debug", "--verbose", "do X"], ["--debug", "--verbose"]),
+    (["--allowed-tools", "Bash", "do X"], ["--allowed-tools", "Bash"]),
+    (["--add-dir", "/a", "do X"], ["--add-dir", "/a"]),
+    (["--frobnicate", "do X"], ["--frobnicate"]),  # unknown option: no value assumed
+    (["-", "do X"], []),
+    (["--verbose", "--", "--model", "opus", "do X"], ["--verbose"]),
+    (["--", "-do X"], []),
+    (["-r", "old", "--session-id", SID, "--fork-session", "--session-id=x", "do X"], []),
+    # options that change where or how the session runs: dropped with their value, per --help
+    (["-w", "--verbose", "do X"], ["--verbose"]),
+    (["-w", "wt", "--verbose", "do X"], ["--verbose"]),
+    (["--worktree", "wt", "--model", "opus"], ["--model", "opus"]),
+    (["--worktree=wt", "--verbose"], ["--verbose"]),
+    (["--bg", "--verbose", "do X"], ["--verbose"]),
+    (["--background", "--verbose"], ["--verbose"]),
+    (["--teleport", "s1", "--verbose"], ["--verbose"]),
+    (["--teleport", "--verbose"], ["--verbose"]),
+    (["--from-pr", "123", "--verbose"], ["--verbose"]),
+    (["--from-pr=123", "--verbose"], ["--verbose"]),
+    (["--cloud", "fix it", "--verbose"], ["--verbose"]),
+    (["--cloud", "--verbose"], ["--verbose"]),
+    (["--desktop", "--verbose", "do X"], ["--verbose"]),
+])
+def test_relaunch_drops_positional_prompt(run_wrapped, shell, args, kept, tmp_path):
+    p, calls, _ = run_wrapped(shell, *args, record=f"{SID} orange NOW")
+    assert calls[0]["argv"] == args
+    assert calls[1]["argv"] == ["--resume", SID, *kept]
+    assert p.stderr.strip() == "browser-handler: resuming with orange"
+    assert (tmp_path / "claude.log.help").read_text() == "help\n"  # learnt once, on relaunch only
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+@pytest.mark.parametrize("help", ["fail", "empty", "hang"])
+def test_unusable_help_relaunches_with_only_resume(run_wrapped, shell, help):
+    env = {"BROWSER_HANDLER_WRAP_HELP_WAIT": "5"} if help == "hang" else None
+    p, calls, _ = run_wrapped(shell, "--model", "opus", "do X", record=f"{SID} orange NOW", help=help,
+                              env_extra=env)
+    assert [c["argv"] for c in calls] == [["--model", "opus", "do X"], ["--resume", SID]]
+    assert p.stderr.strip() == "browser-handler: resuming with orange"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_hanging_help_is_killed_after_3s(run_wrapped, shell):
+    t0 = time.monotonic()
+    p, calls, _ = run_wrapped(shell, "do X", record=f"{SID} orange NOW", help="hang")
+    assert time.monotonic() - t0 >= 3
+    assert [c["argv"] for c in calls] == [["do X"], ["--resume", SID]]
+    assert p.stderr.strip() == "browser-handler: resuming with orange"
+
+
+@pytest.mark.parametrize("shell", SHELLS)
+def test_help_never_asked_without_a_record(run_wrapped, shell, tmp_path):
+    run_wrapped(shell, "do X", record=f"{SID} orange NOW", ready="never",
+                env_extra={"BROWSER_HANDLER_WRAP_READY_WAIT": "2"})
+    run_wrapped(shell, "do X")
+    assert not (tmp_path / "claude.log.help").exists()
 
 
 @pytest.mark.parametrize("shell", SHELLS)
