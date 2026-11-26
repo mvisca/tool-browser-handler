@@ -809,6 +809,28 @@ def test_confirm_passes_the_pending_notice_to_the_challenge(sec_env, monkeypatch
     assert security.notice_text() in seen["notice"]
 
 
+def test_confirm_passes_the_session_identity_to_the_challenge(sec_env, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(security.challenge, "ask", lambda h, d, s, **kw: seen.update(kw) or "cancel")
+    monkeypatch.setattr(security, "_challenge_guard", lambda: None)
+    security.confirm("What", "Detail", session="api", color="#0090ff")
+    assert (seen["session"], seen["color"]) == ("api", "#0090ff")
+    security.confirm("What", "Detail")
+    assert (seen["session"], seen["color"]) == (None, None)
+
+
+def test_verify_passes_the_requester_identity_to_the_challenge(monkeypatch):
+    from browser_handler import approve
+    seen = {}
+    monkeypatch.setattr(approve.security, "confirm", lambda *a, **kw: seen.update(kw) or "ok")
+    req = {"session": "api", "color": "#0090ff"}
+    assert approve._verify("A", True, "chrome", "Page.navigate", 60, req) == "A"
+    assert (seen["session"], seen["color"]) == ("api", "#0090ff")
+    seen.clear()
+    assert approve._verify("Y", False, "chrome", "Page.navigate", 60, None) == "Y"
+    assert (seen["session"], seen["color"]) == (None, None)
+
+
 # approver end to end (dialog and challenge replaced in-process)
 
 def sec_run(tmp_path, answer, challenge=None, guarded=False, **extra):
