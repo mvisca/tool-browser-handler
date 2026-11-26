@@ -3,5 +3,11 @@
   "version": "0.1.0",
   "description": "Development browser (Chrome, Brave or Chromium) behind a CDP proxy with human approval",
   "author": { "name": "mvisca-tfs" },
-  "repository": "https://github.com/mvisca-tfs/tool-browser-handler"
+  "repository": "https://github.com/mvisca-tfs/tool-browser-handler",
+  "mcpServers": {
+    "browser-handler": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/browser-handler",
+      "args": ["mcp-serve"]
+    }
+  }
 }

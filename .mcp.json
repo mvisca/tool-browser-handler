@@ -1,8 +1,0 @@
-{
-  "mcpServers": {
-    "browser-handler": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/bin/browser-handler",
-      "args": ["mcp-serve"]
-    }
-  }
-}
