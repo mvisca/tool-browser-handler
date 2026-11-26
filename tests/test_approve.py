@@ -901,16 +901,16 @@ def test_request_fields_from_explain(session_env):
     assert r["head"] == "The assistant wants to run code inside the page"
     assert r["effect"] == approve.catalog.PAGE_CODE
     assert r["level"] == "HIGH" and r["level_text"] == "■■■ High control"
-    assert r["always"] == "5 days" and r["duration_text"] == "\"Always\" = 5 days on localhost:3000"
+    assert r["always"] == "5 days" and "duration_text" not in r
     assert r["browser"] == "Chrome" and r["site"] == "localhost:3000" and r["method"] == "Runtime.evaluate"
     assert r["details"] == ["Code: 1+1"]
     assert r["session"] == "chrome" and r["color"] == NO_COLOR
 
 
 def test_request_duration_variants(session_env):
-    assert _req(session_env, "brave", "Runtime.evaluate", "{}")["duration_text"] == "\"Always\" = 5 days on any site"
-    never = _req(session_env, "chrome", "Browser.grantPermissions", "{}")
-    assert never["always"] is None and never["duration_text"] == "Asked every time"
+    anysite = _req(session_env, "brave", "Runtime.evaluate", "{}")
+    assert anysite["always"] == "5 days" and anysite["site"] == ""
+    assert _req(session_env, "chrome", "Browser.grantPermissions", "{}")["always"] is None
     assert _req(session_env, "chromium.work", "DOM.getSomething", "{}")["always"] == "until removed"
     assert _req(session_env, "chromium.work", "DOM.getSomething", "{}")["browser"] == "Chromium"
     unk = _req(session_env, "chrome", "Foo.bar", "{}")

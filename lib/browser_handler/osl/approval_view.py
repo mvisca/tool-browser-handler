@@ -2,7 +2,7 @@
 light/dark theme, drawn by the AppKit and tk renderers in osl.dialog.
 
 Request keys: head, effect, details (list), level, level_text, always (None when "always" is not offered),
-duration_text, browser, site, method, session, color (hex). Missing keys render empty.
+browser, site, method, session, color (hex). Missing keys render empty.
 
 Items are dicts with a "kind" and a "tag":
   rect  x y w h fill                     rrect  x y w h r fill stroke (None = no border)
@@ -89,7 +89,7 @@ def _keys(request):
 def _label(request, key):
     if key == "A":
         a = request.get("always") or ""
-        return a[:1].upper() + a[1:]
+        return a[:1].upper() + a[1:] + ("" if request.get("site") else " · any site")
     return BUTTON_LABELS[key]
 
 
@@ -126,8 +126,7 @@ def _body(request, t, color, w, m):
         y += DETAIL_LH
     y += 8
     x = PAD
-    chips = [("chip_level", request.get("level_text") or "", t["level_bg"], t["level_border"], t["level_fg"]),
-             ("chip_duration", request.get("duration_text") or "", None, t["chip"], t["text"])]
+    chips = [("chip_level", request.get("level_text") or "", t["level_bg"], t["level_border"], t["level_fg"])]
     for tag, label, fill, stroke, fg in chips:
         if not label:
             continue
@@ -161,10 +160,16 @@ def _clock(t, color, w, y, left, total, m):
 
 def _buttons(request, t, color, w, y, m):
     keys = _keys(request)
-    bw = (w - 2 * PAD - BTN_GAP * (len(keys) - 1)) / len(keys)
+    # Each button gets what its label needs; the spare width is shared equally (A can be the widest)
+    avail = w - 2 * PAD - BTN_GAP * (len(keys) - 1)
+    need = [m(k, KBD_SIZE, True, "mono") + 2 * KBD_PAD + KBD_GAP + 12 + m(_label(request, k), BTN_SIZE, False, "sans")
+            for k in keys]
+    spare = avail - sum(need)
+    widths = [n + spare / len(keys) for n in need] if spare > 0 else [avail / len(keys)] * len(keys)
     sc = []
-    for i, k in enumerate(keys):
-        x = PAD + i * (bw + BTN_GAP)
+    x = PAD - BTN_GAP
+    for k, bw in zip(keys, widths):
+        x += BTN_GAP
         primary = k == "Y"
         fill, stroke = (color, color) if primary else (t["button"], t["button_border"])
         fg = on_color(color) if primary else t["text"]
@@ -179,6 +184,7 @@ def _buttons(request, t, color, w, y, m):
         sc.append(_text(kx + kw / 2, cy, k, KBD_SIZE, fg if primary else t["muted"], "key_" + k, bold=True,
                         family="mono", anchor="c"))
         sc.append(_text(kx + kw + KBD_GAP, cy, label, BTN_SIZE, fg, "label_" + k))
+        x += bw
     return sc
 
 
