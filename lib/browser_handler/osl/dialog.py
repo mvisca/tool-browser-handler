@@ -7,6 +7,8 @@ window, Escape, the timeout or any failure is "N".
 - Linux: tkinter with the input guard when X11 and the guard work, else zenity, kdialog, tkinter (the
   first one installed; if it cannot start, the next).
 - Windows: tkinter (bundled with Python).
+- tkinter draws osl.approval_view on a Canvas when a structured request is given, else (or if that window
+  cannot be built) the plain tk dialog.
 
 Input guard: with a `guard` (inputguard.Guard with a real event source) the tkinter and AppKit dialogs
 check that Y and A come from real input; a rejected one is answered "injected". `ask_guarded` returns
@@ -572,6 +574,200 @@ def tk(head, body, secs, tkmod=None, buttons=None, guard=None):
     return "injected" if answer[0] == "injected" else _letter(answer[0])
 
 
+TK_TICK_MS = 250
+_TK_ANCHOR = {"w": "w", "c": "center", "e": "e"}
+
+
+def _tk_families(fontmod, root):
+    """(sans, mono) families of the Tk defaults (Segoe UI on Windows, the desktop font on Linux)."""
+    out = []
+    for name, fallback in (("TkDefaultFont", "Helvetica"), ("TkFixedFont", "Courier")):
+        try:
+            out.append(fontmod.nametofont(name, root=root).actual("family") or fallback)
+        except Exception:
+            out.append(fallback)
+    return tuple(out)
+
+
+def _tk_font_spec(families, size, bold, family):
+    """Font tuple with a pixel size (negative), the scene's unit."""
+    return (families[1] if family == "mono" else families[0], -int(round(size))) + (("bold",) if bold else ())
+
+
+def _tk_measure(fontmod, root):
+    """approval_view `measure` with the real Tk font metrics."""
+    families, cache = _tk_families(fontmod, root), {}
+
+    def measure(text, size, bold=False, family="sans"):
+        k = (size, bold, family)
+        if k not in cache:
+            name, px = _tk_font_spec(families, size, bold, family)[:2]
+            cache[k] = fontmod.Font(root, family=name, size=px, weight="bold" if bold else "normal")
+        return cache[k].measure(text)
+    measure.families = families
+    return measure
+
+
+def _shade(hexcolor, amount=0.15):
+    r, g, b = (int(int(hexcolor[i:i + 2], 16) * (1 - amount)) for i in (1, 3, 5))
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _tk_rrect(c, x, y, w, h, r, fill=None, stroke=None):
+    r = max(0, min(r, w / 2, h / 2))
+    if r <= 0:
+        return c.create_rectangle(x, y, x + w, y + h, fill=fill or "", outline=stroke or "")
+    pts = [x + r, y, x + w - r, y, x + w, y, x + w, y + r, x + w, y + h - r, x + w, y + h,
+           x + w - r, y + h, x + r, y + h, x, y + h, x, y + h - r, x, y + r, x, y]
+    return c.create_polygon(pts, smooth=True, fill=fill or "", outline=stroke or "")
+
+
+def _tk_view_draw(c, scene, families, pressed=None):
+    """Draw an approval_view display list on a tk Canvas."""
+    c.delete("all")
+    for it in scene:
+        kind = it["kind"]
+        if kind == "rect":
+            c.create_rectangle(it["x"], it["y"], it["x"] + it["w"], it["y"] + it["h"], fill=it["fill"], outline="")
+        elif kind in ("rrect", "button"):
+            fill = it.get("fill")
+            if kind == "button" and it["key"] == pressed and fill:
+                fill = _shade(fill)
+            _tk_rrect(c, it["x"], it["y"], it["w"], it["h"], it["r"], fill, it.get("stroke"))
+        elif kind == "oval":
+            r = it["r"]
+            c.create_oval(it["cx"] - r, it["cy"] - r, it["cx"] + r, it["cy"] + r, fill=it["fill"], outline="")
+        elif kind == "bar":
+            _tk_rrect(c, it["x"], it["y"], it["w"], it["h"], it["r"], it["track"])
+            if it["fraction"] > 0:
+                _tk_rrect(c, it["x"], it["y"], max(it["h"], it["w"] * it["fraction"]), it["h"], it["r"], it["fill"])
+        elif kind == "text" and it["text"]:
+            c.create_text(it["x"], it["y"], text=it["text"], fill=it["color"],
+                          font=_tk_font_spec(families, it["size"], it["bold"], it["family"]),
+                          anchor=_TK_ANCHOR.get(it["anchor"], "w"))
+
+
+def tk_view(request, secs, tkmod=None, guard=None, theme="light", clock=None):
+    """Refined approval window drawing osl.approval_view on a tk Canvas: n/y/a keys (Escape → N; "a" only
+    when "always" is offered), no default Enter button, a live countdown that ends in N after `secs`, above
+    other windows. A button answers when pressed and released on it. With a guard, Y and A need a real click
+    or key: else "injected". Raises BuildFailed before showing anything if the window cannot be built."""
+    from browser_handler.osl import approval_view as av
+
+    clock = clock or time.monotonic
+    deadline = clock() + float(secs)
+    answer, pressed, root = [], [None], None
+    try:
+        if tkmod is None:
+            import tkinter as tkmod
+            import tkinter.font  # noqa: F401
+        root = tkmod.Tk()
+        measure = _tk_measure(tkmod.font, root)
+        w, h = av.natural_size(request, measure=measure)
+
+        def current():
+            return av.scene(request, theme, (w, h), left=max(0.0, deadline - clock()), total=float(secs),
+                            measure=measure)
+
+        offered = {it["key"] for it in current() if it["kind"] == "button"}
+        bg = av.THEMES.get(theme, av.THEMES["light"])["bg"]
+        root.title(TITLE)
+        root.resizable(False, False)
+        root.configure(bg=bg)
+        root.attributes("-topmost", True)
+        canvas = tkmod.Canvas(root, width=w, height=h, bg=bg, highlightthickness=0, borderwidth=0)
+        canvas.pack()
+
+        def redraw():
+            _tk_view_draw(canvas, current(), measure.families, pressed[0])
+
+        def done(letter, kind="click"):
+            if answer:
+                return
+            if guard is not None and letter != "N" and not accept(guard, kind):
+                letter = "injected"
+            answer.append(letter)
+            root.destroy()
+
+        def on_key(event):
+            if getattr(event, "keysym", "") == "Escape" or getattr(event, "char", "") == "\x1b":
+                return done("N", "key")
+            letter = (getattr(event, "char", "") or "").upper()
+            if letter in offered:
+                done(letter, "key")
+
+        def on_press(event):
+            pressed[0] = av.hit(current(), event.x, event.y)
+            redraw()
+
+        def on_release(event):
+            key, down, pressed[0] = av.hit(current(), event.x, event.y), pressed[0], None
+            redraw()
+            if key is not None and key == down and key in offered:
+                done(key)
+
+        def tick():
+            if answer:
+                return
+            if clock() >= deadline:
+                return done("N")
+            redraw()
+            root.after(TK_TICK_MS, tick)
+
+        canvas.bind("<ButtonPress-1>", on_press)
+        canvas.bind("<ButtonRelease-1>", on_release)
+        root.bind("<Key>", on_key)
+        root.bind("<Escape>", lambda e: done("N", "key"))
+        root.protocol("WM_DELETE_WINDOW", lambda: done("N"))
+        root.after(int(float(secs) * 1000), lambda: done("N"))  # hard deadline even if a redraw fails
+        root.after(TK_TICK_MS, tick)
+        redraw()
+        try:
+            root.update_idletasks()
+            root.geometry(f"{w}x{h}+{max(0, (root.winfo_screenwidth() - w) // 2)}"
+                          f"+{max(0, (root.winfo_screenheight() - h) // 3)}")
+        except Exception:
+            pass
+    except Exception as e:
+        if root is not None:
+            try:
+                root.destroy()
+            except Exception:
+                pass
+        raise BuildFailed(str(e)) from e
+
+    if guard is not None:
+        guard.source.start()
+    try:
+        root.bell()
+        root.lift()
+        root.focus_force()
+        root.mainloop()
+    except Exception:
+        pass
+    finally:
+        if guard is not None:
+            try:
+                guard.source.stop()
+            except Exception:
+                pass
+    a = answer[0] if answer else "N"
+    return "injected" if a == "injected" else _letter(a)
+
+
+def _tk_any(head, body, secs, tkmod=None, buttons=None, guard=None, request=None):
+    """The refined tk window for a structured request; the plain tk dialog without one or if it cannot be
+    built."""
+    if request is not None:
+        if buttons and len(buttons) < 3:
+            request = dict(request, always=None)
+        try:
+            return tk_view(request, secs, tkmod=tkmod, guard=guard, theme=appearance())
+        except BuildFailed:
+            pass
+    return tk(head, body, secs, tkmod=tkmod, buttons=buttons, guard=guard)
+
+
 # --- Selection ---
 
 def _tk_importable(tkmod):
@@ -601,17 +797,18 @@ def ask_guarded(head, body, secs, platform=None, which=shutil.which, run=subproc
             return ("injected" if ans == "injected" else _letter(ans)), guarded
         if key == "windows":
             guard = make_guard("tkinter")
-            return tk(head, body, secs, tkmod=tkmod, buttons=buttons, guard=guard), guard is not None
+            return _tk_any(head, body, secs, tkmod=tkmod, buttons=buttons, guard=guard,
+                           request=request), guard is not None
         guard = make_guard("tkinter") if _tk_importable(tkmod) else None
         if guard is not None:
-            return tk(head, body, secs, tkmod=tkmod, buttons=buttons, guard=guard), True
+            return _tk_any(head, body, secs, tkmod=tkmod, buttons=buttons, guard=guard, request=request), True
         for b in linux_backends(which):
             try:
                 if b == "zenity":
                     return zenity(head, body, secs, run=run, buttons=buttons), False
                 if b == "kdialog":
                     return kdialog(head, body, secs, run=run, buttons=buttons), False
-                return tk(head, body, secs, tkmod=tkmod, buttons=buttons), False
+                return _tk_any(head, body, secs, tkmod=tkmod, buttons=buttons, request=request), False
             except OSError:
                 continue
     except Exception:
