@@ -156,14 +156,21 @@ def session_name_of(cfg, pid):
     return _jfield(data, raw, "name")
 
 
-def session_color_of(cfg, pid):
-    """Session color (/color): the last agentColor in its transcript (only its tail is read)."""
+def transcript_path(cfg, pid):
+    """~/.claude/projects/<cwd with non-alphanumerics as ->/<session id>.jsonl of that claude pid; '' if unknown."""
     data, raw = _claude_session_json(cfg, pid)
     sid, cwd = _jfield(data, raw, "sessionId"), _jfield(data, raw, "cwd")
     if not sid or not cwd:
         return ""
-    t = os.path.join(os.path.dirname(cfg.claude_sessions), "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd),
-                     f"{sid}.jsonl")
+    return os.path.join(os.path.dirname(cfg.claude_sessions), "projects", re.sub(r"[^A-Za-z0-9]", "-", cwd),
+                        f"{sid}.jsonl")
+
+
+def session_color_of(cfg, pid):
+    """Session color (/color): the last agentColor in its transcript (only its tail is read)."""
+    t = transcript_path(cfg, pid)
+    if not t:
+        return ""
     try:
         with open(t, "rb") as f:
             f.seek(0, os.SEEK_END)

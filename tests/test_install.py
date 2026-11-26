@@ -160,7 +160,8 @@ def test_add_idempotente(settings, home, mkhost):
     link = f"{home.as_posix()}/.local/bin/browser-handler"
     assert hook_cmds(d, "SessionStart") == [f"{link} session-start"]
     assert hook_cmds(d, "SessionEnd") == [f"{link} session-end"]
-    assert hook_cmds(d, "Stop") == ["say listo"]
+    assert hook_cmds(d, "UserPromptSubmit") == [f"{link} user-prompt"]
+    assert hook_cmds(d, "Stop") == ["say listo", f"{link} turn-end"]  # the user's own Stop hook is kept
     assert d["permissions"]["allow"] == ALLOW
     assert d["permissions"]["ask"] == [GH_ASK] + ASK
 

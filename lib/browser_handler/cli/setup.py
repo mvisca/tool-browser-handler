@@ -25,7 +25,8 @@ from ..osl import autostart, browsers, paths, platform_key, procs
 from .common import REPO
 
 TRAY_NAMES = ("browser-handler-tray", "browser-handler-menubar")
-HOOKS = (("SessionStart", "session-start"), ("SessionEnd", "session-end"))
+HOOKS = (("SessionStart", "session-start"), ("SessionEnd", "session-end"), ("UserPromptSubmit", "user-prompt"),
+         ("Stop", "turn-end"))
 HOOK_PROGS = ("browser-handler", "browser-handler.exe", "browser-dev")  # current and previous names
 # Queries and startup without prompt; anything that relaxes protection or writes config, with prompt.
 RULES = {
@@ -188,7 +189,7 @@ def has_our_hooks(d):
 
 
 def edit_settings(d, mode, entry, plat, hooks_wanted=True):
-    """Adds/removes our SessionStart/SessionEnd hooks and allow/ask rules in the settings dict; idempotent.
+    """Adds/removes our session hooks (HOOKS) and allow/ask rules in the settings dict; idempotent.
     hooks_wanted=False (the plugin provides the hooks) removes ours and never adds them.
     Leaves the rest untouched."""
     hooks = d.setdefault("hooks", {})

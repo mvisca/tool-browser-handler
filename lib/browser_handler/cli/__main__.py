@@ -26,6 +26,10 @@ it (registry $STATE/ports; clean does not free it). Port in use → start fails,
   browser-handler ports [list|add I P|rm I]   port registry: list, assign by hand (P in 9225-9231),
                                   free (not the fixed reservations nor a running instance)
   browser-handler sessions            registered Claude Code sessions (the live ones)
+  browser-handler restart-session [--pid P] [--color C] [--when-idle]   close a Claude Code session started from the
+                                  shell wrapper (SIGTERM, never kill) and let the wrapper reopen it with --resume in the
+                                  same pane with color C (default: the frame color of its browser instance). Without
+                                  --pid, the calling session. --when-idle: now if idle, else after the current turn
   browser-handler mcp [on|off] [dir] [--instance NAME]
                                   register/remove the MCP in project dir (default: cwd), Claude Code local
                                   scope (~/.claude.json): without --instance, browser-handler against the port
@@ -53,6 +57,8 @@ Claude Code hooks (read the hook JSON from stdin):
   browser-handler session-start       register the session
   browser-handler session-end         remove it and close its session instance (profile and port); if it was
                                       the last one (and not /clear): stop --all + clean, in the background
+  browser-handler user-prompt         mark the session busy (UserPromptSubmit)
+  browser-handler turn-end            mark it idle and run a pending restart-session --when-idle (Stop)
 Session instances whose agent is gone are collected by mcp-serve, start and status.
 Browsers: chrome · brave · chromium. Default: the one chosen with `use` if still installed; with no choice,
   the only one installed. If several are installed, one must be chosen: start, mcp-serve and doctor fail listing
@@ -85,6 +91,9 @@ COMMANDS = {
     "sessions": ("browser_handler.cli.sessions", "sessions"),
     "session-start": ("browser_handler.cli.hooks", "session_start"),
     "session-end": ("browser_handler.cli.hooks", "session_end"),
+    "user-prompt": ("browser_handler.cli.hooks", "user_prompt"),
+    "turn-end": ("browser_handler.cli.hooks", "turn_end"),
+    "restart-session": ("browser_handler.cli.restart", "restart_session"),
     "_reap": ("browser_handler.cli.hooks", "reap"),
     "status": ("browser_handler.cli.status", "status"),
     "doctor": ("browser_handler.cli.doctor", "doctor"),
