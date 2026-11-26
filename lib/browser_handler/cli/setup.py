@@ -2,9 +2,10 @@
 
 setup: CLI link (~/.local/bin/browser-handler; on Windows the venv's browser-handler.exe), global skill link,
 hooks and allow/ask permissions in ~/.claude/settings.json, autostart of the tray icon (launchd / XDG
-autostart / HKCU Run) and relaunch of the icon. Migrates a chrome-dev or browser-dev install. A bash
+autostart / HKCU Run) and relaunch of the icon; asks before sourcing the claude shell wrapper from ~/.zshrc /
+~/.bashrc (macOS/Linux). Migrates a chrome-dev or browser-dev install. A bash
 install needs nothing special: same link, same hook commands, same LaunchAgent label (rewritten).
-uninstall: removes hooks/permissions, autostart entry, running icon, CLI and skill links (not profiles,
+uninstall: removes hooks/permissions, the shell wrapper line, autostart entry, running icon, CLI and skill links (not profiles,
 state or the venv). Every outside dependency is injectable through Host (tests never touch the real system).
 """
 import copy
@@ -53,6 +54,16 @@ def _terminate(pid, timeout=10):
         pass
 
 
+def _ask_tty(question):
+    """y/N prompt; never asks (no) when stdin is not a terminal."""
+    try:
+        if not sys.stdin.isatty():
+            return False
+        return input(f"browser-handler: {question} [y/N] ").strip().lower() in ("y", "yes")
+    except (EOFError, OSError, ValueError):
+        return False
+
+
 def _spawn(argv):
     kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if os.name == "nt":
@@ -82,6 +93,7 @@ class Host:
     version: tuple = field(default_factory=lambda: tuple(sys.version_info[:2]))
     scripts_dir: Optional[str] = None  # Windows: where the browser-handler.exe shim lives
     gi_ok: Optional[Callable] = None  # Linux: () -> can the icon's python import PyGObject (gi)?
+    ask: Callable = _ask_tty  # question -> yes?
 
     def __post_init__(self):
         self.plat = platform_key(self.platform)
@@ -227,6 +239,68 @@ def claude_settings(mode, host):
         _say("added session hooks to settings.json")
     with open(path, "w", encoding="utf-8") as f:
         f.write(json.dumps(d, indent=2, ensure_ascii=False) + "\n")
+
+
+# --- shell wrapper (opt-in) -------------------------------------------------------------------------
+
+SHELL_MARK = "# browser-handler: claude wrapper"
+
+
+def shell_rc_files(host):
+    """~/.zshrc and ~/.bashrc, the user's $SHELL first (BROWSER_HANDLER_SHELL_RC: os.pathsep list instead)."""
+    override = host.env.get("BROWSER_HANDLER_SHELL_RC")
+    rcs = ([p for p in override.split(os.pathsep) if p] if override
+           else [host.j(host.home, ".zshrc"), host.j(host.home, ".bashrc")])
+    shell = host.env.get("SHELL", "").rstrip("/").rsplit("/", 1)[-1]
+    return sorted(rcs, key=lambda p: not (shell and shell in host.path.basename(p)))
+
+
+def _shell_line(host):
+    q = "'" + host.j(host.repo, "share", "shell", "claude-wrap.sh").replace("'", "'\\''") + "'"
+    return f"if [ -f {q} ]; then . {q}; fi  {SHELL_MARK}"
+
+
+def _read_lines(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _write_lines(path, lines):
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("".join(line + "\n" for line in lines))
+
+
+def shell_wrapper(mode, host):
+    """add: asks once, then adds the marked source line to the rc files that exist (or creates the one of
+    $SHELL); already installed → refreshes it without asking. remove: drops the marked line. Never raises."""
+    if host.plat == "windows":
+        return
+    rcs = shell_rc_files(host)
+    contents = {p: _read_lines(p) for p in rcs}
+    ours = {p: c for p, c in contents.items() if c and any(SHELL_MARK in line for line in c)}
+    if mode == "add":
+        if not ours:
+            targets = [p for p, c in contents.items() if c is not None] or rcs[:1]
+            names = ", ".join(t.replace(host.home, "~", 1) for t in targets)
+            if not host.ask(f"add the claude shell wrapper to {names}? It lets browser-handler restart a "
+                            "Claude Code session in the same pane with its browser color"):
+                return
+            ours = {p: contents[p] or [] for p in targets}
+        line = _shell_line(host)
+    for p, c in ours.items():
+        new = [x for x in c if SHELL_MARK not in x] + ([line] if mode == "add" else [])
+        if new == c and os.path.exists(p):
+            continue
+        try:
+            _write_lines(p, new)
+        except OSError as e:
+            _warn(f"could not edit {p}: {e}")
+            continue
+        _say(f"{'added' if mode == 'add' else 'removed'} the claude shell wrapper in {p}"
+             + (" (open a new terminal to use it)" if mode == "add" else ""))
 
 
 # --- migration from chrome-dev / browser-dev --------------------------------------------------------
@@ -442,6 +516,7 @@ def setup(args, host=None):
     link_skill(host)
     where = install_autostart(host)
     claude_settings("add", host)
+    shell_wrapper("add", host)
     icon = autostart.LABEL if host.plat == "darwin" else where
     _say(f"installed (CLI: {host.entry_point()} · icon: {icon})")
     return 0
@@ -453,6 +528,7 @@ def uninstall(args, host=None):
         print("usage: browser-handler uninstall", file=sys.stderr)
         return 2
     claude_settings("remove", host)
+    shell_wrapper("remove", host)
     if plugin_installed(host.env, host.home):
         _say("the plugin is still installed: run '/plugin uninstall browser-handler' in Claude Code to remove it")
     autostart.remove(platform=host.plat, env=host.env, home=host.home, run=host.run, winreg=host.winreg)
