@@ -7,11 +7,10 @@ import os
 import subprocess
 
 from ..osl import procs
-from ..osl.autostart import getuid
 from . import instances as inst
 from . import ports_cmd, sessions
 from . import setup as setup_mod
-from .common import MENUBAR_LABEL, SESSION_RE, matches
+from .common import SESSION_RE, matches
 from .status import http_json
 
 FIXED, SKIPPED, FAILED = "FIXED", "SKIPPED", "FAILED"
@@ -94,7 +93,8 @@ def repair_logs(cfg):
 
 
 def repair_cli_link(host):
-    if host.plat == "windows" or os.path.exists(host.link):
+    """Manual install only: in plugin mode the bootstrap owns the CLI link."""
+    if host.plat == "windows" or os.path.exists(host.link) or setup_mod.plugin_installed(host.env, host.home):
         return None
     try:
         setup_mod.link_cli(host)
@@ -104,8 +104,11 @@ def repair_cli_link(host):
 
 
 def repair_skill_link(host):
+    """Manual install only: the plugin ships the skill, a link would load it twice."""
     dst = host.skill_link
     if os.path.exists(dst) or (os.path.lexists(dst) and not os.path.islink(dst)):
+        return None
+    if setup_mod.plugin_installed(host.env, host.home):
         return None
     try:
         setup_mod.link_skill(host)
@@ -117,20 +120,21 @@ def repair_skill_link(host):
 
 
 def repair_icon(host):
-    """Relaunch the icon; only called when doctor's icon check failed."""
-    if host.plat == "darwin":
-        run = host.run or (lambda argv: subprocess.run(argv, capture_output=True, timeout=15).returncode)
-        target = f"gui/{getuid()}/{MENUBAR_LABEL}"
-        try:
-            rc = run(["launchctl", "kickstart", "-k", target])
-        except (OSError, subprocess.SubprocessError) as e:
-            return FAILED, f"icon not relaunched ({e})"
-        return (FIXED, "relaunched icon (launchctl kickstart)") if rc == 0 else (FAILED, f"launchctl kickstart failed ({rc})")
-    if not setup_mod.has_gui(host):
-        return SKIPPED, "icon not relaunched (no display)"
-    setup_mod.stop_tray(host)
-    host.spawn(host.tray_argv())
-    return FIXED, "relaunched icon"
+    """Only called when doctor's icon check failed: autostart entry rewritten if missing or stale (the same
+    one setup or the plugin bootstrap writes), else the icon started if it is not running."""
+    try:
+        what = setup_mod.ensure_icon(host)
+    except (OSError, subprocess.SubprocessError) as e:
+        return FAILED, f"icon not started ({e})"
+    if what == "installed":
+        return FIXED, "installed the icon autostart and started the icon"
+    if what == "started":
+        return FIXED, "started the icon"
+    if what == "failed":
+        return FAILED, "icon not started (launchctl refused the job)"
+    if what == "no-gui":
+        return SKIPPED, "icon not started (no display)"
+    return None
 
 
 def settings_missing(host):

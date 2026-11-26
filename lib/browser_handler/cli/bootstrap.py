@@ -15,6 +15,7 @@ from typing import Callable, Optional
 from ..osl import browsers, paths, platform_key
 
 LOCK_STALE = 600  # s: a lock older than this belongs to a dead job
+ICON_LOCK_STALE = 60  # s: same for the icon check
 USAGE = "usage: browser-handler bootstrap"
 INSTALLING = ("browser-handler: installing dependencies in the background (first run or update); "
               "browser tools work after /mcp or in the next session")
@@ -57,6 +58,7 @@ class Deps:
     pyver: tuple = field(default_factory=lambda: tuple(sys.version_info[:2]))
     now: Callable = time.time
     python: str = ""
+    host: Optional[Callable] = None  # () -> setup.Host for this root (runs inside the venv)
 
     def __post_init__(self):
         import shutil
@@ -96,6 +98,12 @@ class Deps:
 
     def launcher(self):
         return os.path.join(self.root, "bin", "browser-handler")
+
+    def make_host(self):
+        if self.host:
+            return self.host()
+        from .setup import Host
+        return Host(platform=self.platform, home=self.home, env=self.env, repo=self.root)
 
 
 def compute_version(root):
@@ -141,30 +149,31 @@ def missing_prerequisites(d):
     return need
 
 
-def _acquire(d):
-    """mkdir is atomic: only one session wins. A lock older than LOCK_STALE is removed first."""
+def _acquire(d, lock=None, stale=LOCK_STALE):
+    """mkdir is atomic: only one session wins. A lock older than `stale` seconds is removed first."""
+    lock = lock or d.lock
     os.makedirs(d.runtime, exist_ok=True)
     for _ in range(2):
         try:
-            os.mkdir(d.lock)
+            os.mkdir(lock)
             return True
         except FileExistsError:
             try:
-                age = d.now() - os.stat(d.lock).st_mtime
+                age = d.now() - os.stat(lock).st_mtime
             except OSError:
                 continue
-            if age < LOCK_STALE:
+            if age < stale:
                 return False
             try:
-                os.rmdir(d.lock)
+                os.rmdir(lock)
             except OSError:
                 return False
     return False
 
 
-def _release(d):
+def _release(d, lock=None):
     try:
-        os.rmdir(d.lock)
+        os.rmdir(lock or d.lock)
     except OSError:
         pass
 
@@ -199,12 +208,28 @@ def _job(d):
 
 def _finish(d):
     """Runs inside the venv: CLI link to the current plugin root and tray autostart + relaunch."""
-    from .setup import Host, install_autostart, link_cli
-    host = Host(platform=d.platform, home=d.home, env=d.env, repo=d.root)
+    from .setup import install_autostart, link_cli
+    host = d.make_host()
     os.makedirs(host.state, exist_ok=True)
     link_cli(host)
     install_autostart(host)
     return 0
+
+
+def _icon(d):
+    """Background, inside the venv: the icon autostart points to this plugin root and the icon runs (one only).
+    The lock keeps two sessions starting at once from each launching an icon."""
+    lock = d.j(d.runtime, "icon.lock")
+    if not _acquire(d, lock, ICON_LOCK_STALE):
+        return 0
+    try:
+        from .setup import ensure_icon
+        what = ensure_icon(d.make_host())
+        if what in ("installed", "started", "failed"):
+            print(f"bootstrap: icon {what}", flush=True)
+        return 0
+    finally:
+        _release(d, lock)
 
 
 def bootstrap(args, deps=None, out=print):
@@ -213,6 +238,8 @@ def bootstrap(args, deps=None, out=print):
         return _job(d)
     if args == ["--finish"]:
         return _finish(d)
+    if args == ["--icon"]:
+        return _icon(d)
     if args:
         print(USAGE, file=sys.stderr)
         return 2
@@ -221,6 +248,11 @@ def bootstrap(args, deps=None, out=print):
     venv_ok = os.path.exists(d.venv_python)
     stamped = _read(d.j(d.runtime, "version")) == version
     if stamped and venv_ok and current == d.root:
+        try:  # detached: the hook never waits for launchd or the process scan
+            os.makedirs(os.path.dirname(d.log), exist_ok=True)
+            d.spawn([d.venv_python, d.launcher(), "bootstrap", "--icon"], d.log)
+        except OSError:
+            pass
         out("browser-handler: ready")
         return 0
     need = missing_prerequisites(d)

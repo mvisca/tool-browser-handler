@@ -126,6 +126,39 @@ def install(argv, *, log, platform=None, env=None, home=None, run=None, winreg=N
     return "HKCU\\" + RUN_KEY + "\\" + RUN_VALUE
 
 
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def matches(argv, *, log, platform=None, env=None, home=None, winreg=None):
+    """Whether the autostart entry exists and launches exactly `argv` (a stale or foreign one does not match)."""
+    plat = platform_key(platform)
+    if plat == "darwin":
+        return _read(os.path.join(launch_agents_dir(env, home), LABEL + ".plist")) == plist_xml(argv, log)
+    if plat == "linux":
+        return _read(os.path.join(xdg_autostart_dir(env, home), DESKTOP_NAME)) == desktop_entry(argv)
+    try:
+        reg = winreg or _winreg()
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, RUN_KEY) as k:
+            return reg.QueryValueEx(k, RUN_VALUE)[0] == windows_command(argv)
+    except (OSError, ImportError):
+        return False
+
+
+def start(*, env=None, home=None, run=None):
+    """macOS: starts the registered job without relaunching it (a running icon is left alone). Loads the
+    plist first if launchd does not know the job (RunAtLoad starts it). Returns the exit code."""
+    run = run or _run
+    target = f"{_domain()}/{LABEL}"
+    if run(["launchctl", "print", target]) != 0:
+        return run(["launchctl", "bootstrap", _domain(), os.path.join(launch_agents_dir(env, home), LABEL + ".plist")])
+    return run(["launchctl", "kickstart", target])
+
+
 def remove(*, platform=None, env=None, home=None, run=None, winreg=None, labels=(LABEL,)):
     """Removes the autostart entry (and on macOS unloads the job). Missing entries are fine."""
     plat = platform_key(platform)

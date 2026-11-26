@@ -77,6 +77,12 @@ class FakeWinreg:
     def SetValueEx(self, k, name, reserved, typ, value):
         self.values[k.path + (name,)] = value
 
+    def QueryValueEx(self, k, name):
+        try:
+            return self.values[k.path + (name,)], self.REG_SZ
+        except KeyError:
+            raise FileNotFoundError(name)
+
     def DeleteValue(self, k, name):
         try:
             del self.values[k.path + (name,)]
@@ -493,3 +499,89 @@ def test_uninstall_notes_plugin_still_installed(mkhost, tmp_path, capsys):
     assert "/plugin uninstall browser-handler" in capsys.readouterr().out
     assert S.uninstall([], mkhost()) == 0
     assert "/plugin uninstall" not in capsys.readouterr().out
+
+
+# --- icon kept by the plugin: autostart matches, python of the runtime venv, ensure_icon ------------------
+
+def test_autostart_matches_per_os(tmp_path, home):
+    argv, log = ["/v/bin/python", "/p/bin/browser-handler-menubar"], "/s/menubar.log"
+    env = {"BROWSER_HANDLER_LAUNCH_AGENTS": str(tmp_path / "la"), "BROWSER_HANDLER_AUTOSTART_DIR": str(tmp_path / "xdg")}
+    reg = FakeWinreg()
+    for plat in ("darwin", "linux", "win32"):
+        kw = dict(log=log, platform=plat, env=env, home=str(home), winreg=reg)
+        assert not A.matches(argv, **kw)
+        A.install(argv, run=lambda a: 1, sleep=lambda s: None, **kw)
+        assert A.matches(argv, **kw)
+        assert not A.matches(["/other/python", argv[1]], **kw)
+
+
+def test_host_python_falls_back_to_the_plugin_runtime_venv(tmp_path, home, mkhost):
+    data = tmp_path / "data"
+    host = mkhost("linux", env={"BROWSER_HANDLER_DATA_DIR": str(data)}, repo=str(tmp_path / "plugin"))
+    py = data / "runtime" / "venv" / "bin" / "python"
+    py.parent.mkdir(parents=True)
+    py.write_text("")
+    assert host.python() == str(py)
+    assert host.tray_argv() == [str(py), str(tmp_path / "plugin" / "bin" / "browser-handler-menubar")]
+    (tmp_path / "plugin" / ".venv" / "bin").mkdir(parents=True)
+    (tmp_path / "plugin" / ".venv" / "bin" / "python").write_text("")
+    assert host.python() == str(tmp_path / "plugin" / ".venv" / "bin" / "python")  # the repo's .venv first
+
+
+def test_host_python_windows_uses_pythonw_of_the_runtime_venv(monkeypatch, mkhost):
+    host = mkhost("win32", env={"BROWSER_HANDLER_DATA_DIR": "C:\\data"}, repo="C:\\plugin")
+    exist = {"C:\\data\\runtime\\venv\\Scripts\\python.exe"}
+    monkeypatch.setattr(S.os.path, "exists", lambda p: p in exist)
+    assert host.python() == "C:\\data\\runtime\\venv\\Scripts\\python.exe"
+    exist.add("C:\\data\\runtime\\venv\\Scripts\\pythonw.exe")
+    assert host.python() == "C:\\data\\runtime\\venv\\Scripts\\pythonw.exe"
+
+
+def test_ensure_icon_macos_installs_then_starts_without_relaunching(tmp_path, mkhost, home):
+    host = mkhost("darwin")
+    target = f"gui/{getuid()}/{LABEL}"
+    assert S.ensure_icon(host) == "installed"
+    assert (home / f"Library/LaunchAgents/{LABEL}.plist").exists()
+    assert f"launchctl kickstart -k {target}" in host.calls
+    del host.calls[:]
+    # plist in place, job not loaded (launchctl print fails in this fake): load it, RunAtLoad starts it
+    assert S.ensure_icon(host) == "started"
+    assert any(c.startswith(f"launchctl bootstrap gui/{getuid()}") for c in host.calls)
+    assert not any("kickstart -k" in c for c in host.calls)
+    # loaded: plain kickstart (starts it only if stopped; never a second icon)
+    host.run = lambda argv: host.calls.append(" ".join(argv)) or 0
+    del host.calls[:]
+    assert S.ensure_icon(host) == "started"
+    assert host.calls == [f"launchctl print {target}", f"launchctl kickstart {target}"]
+
+
+def test_ensure_icon_macos_reports_a_failed_start(mkhost):
+    host = mkhost("darwin")
+    S.ensure_icon(host)
+    host.run = lambda argv: 1
+    assert S.ensure_icon(host) == "failed"
+
+
+def test_ensure_icon_linux_never_starts_a_second_icon(tmp_path, mkhost):
+    auto = tmp_path / "auto"
+    host = mkhost("linux", env={"BROWSER_HANDLER_AUTOSTART_DIR": str(auto), "DISPLAY": ":0"})
+    assert S.ensure_icon(host) == "installed"
+    assert (auto / "browser-handler-tray.desktop").exists() and host.spawned == [host.tray_argv()]
+    host.source = FakeSource({4242: host.tray_argv()})
+    assert S.ensure_icon(host) is None
+    assert len(host.spawned) == 1 and host.killed == []
+    host.source = FakeSource({})
+    assert S.ensure_icon(host) == "started" and len(host.spawned) == 2
+    host.env = {k: v for k, v in host.env.items() if k != "DISPLAY"}
+    assert S.ensure_icon(host) == "no-gui" and len(host.spawned) == 2
+
+
+def test_ensure_icon_windows_rewrites_a_stale_run_value(tmp_path, mkhost):
+    reg = FakeWinreg()
+    host = mkhost("win32", winreg=reg, scripts_dir=str(tmp_path))
+    key = ("HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run", "browser-handler-tray")
+    reg.values[key] = "C:\\old\\pythonw.exe C:\\old\\bin\\browser-handler-menubar"
+    assert S.ensure_icon(host) == "installed"
+    assert reg.values[key] == A.windows_command(host.tray_argv())
+    host.source = FakeSource({9: host.tray_argv()})
+    assert S.ensure_icon(host) is None

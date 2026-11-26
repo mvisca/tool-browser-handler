@@ -38,7 +38,8 @@ def host(tmp_path):
     h = setup_mod.Host(platform="darwin", home=str(tmp_path / "home"), env={}, repo=str(tmp_path / "repo"),
                        run=lambda argv: calls["run"].append(argv) or 0,
                        spawn=lambda argv: calls["spawn"].append(argv),
-                       kill=lambda pid: calls["kill"].append(pid), source=FakeSource([]))
+                       kill=lambda pid: calls["kill"].append(pid), source=FakeSource([]),
+                       sleep=lambda s: None)
     h.calls = calls
     (tmp_path / "repo" / "bin").mkdir(parents=True)
     (tmp_path / "repo" / "bin" / "browser-handler").write_text("#!/bin/sh\n")
@@ -164,15 +165,36 @@ def test_skill_link(env, host):
     assert not os.path.islink(host.skill_link)
 
 
-def test_icon_relaunch_macos_and_other(env, host):
-    assert repair.repair_icon(host)[0] == repair.FIXED
-    assert host.calls["run"][0][:3] == ["launchctl", "kickstart", "-k"]
+def test_icon_repair_installs_a_missing_launch_agent_then_starts_it(env, host):
+    # doctor --fix after an uninstall: the launch agent is gone, so kickstart alone fails (no such service)
+    assert repair.repair_icon(host) == (repair.FIXED, "installed the icon autostart and started the icon")
+    agents = os.path.join(host.home, "Library", "LaunchAgents", "io.github.mvisca.browser-handler-menubar.plist")
+    assert os.path.exists(agents)
+    host.calls["run"].clear()
+    assert repair.repair_icon(host) == (repair.FIXED, "started the icon")
+    assert ["launchctl", "kickstart", "-k"] not in [a[:3] for a in host.calls["run"]]
+    host.run = lambda argv: 1
+    assert repair.repair_icon(host)[0] == repair.FAILED
+
+
+def test_icon_repair_linux(env, host):
     host.plat = "linux"
-    host.env = {"DISPLAY": ":1"}
+    host.env = {"DISPLAY": ":1", "BROWSER_HANDLER_AUTOSTART_DIR": os.path.join(host.home, "auto")}
     assert repair.repair_icon(host)[0] == repair.FIXED
     assert len(host.calls["spawn"]) == 1
-    host.env = {}
+    host.source = FakeSource([(5, host.tray_argv())])
+    assert repair.repair_icon(host) is None  # already running: never a second icon
+    host.source = FakeSource([])
+    host.env = {"BROWSER_HANDLER_AUTOSTART_DIR": host.env["BROWSER_HANDLER_AUTOSTART_DIR"]}
     assert repair.repair_icon(host)[0] == repair.SKIPPED
+
+
+def test_plugin_mode_never_creates_manual_links(env, host, tmp_path):
+    plugins = tmp_path / "installed_plugins.json"
+    plugins.write_text(json.dumps({"plugins": {"browser-handler@m": [{}]}}))
+    host.env = {"BROWSER_HANDLER_CLAUDE_PLUGINS": str(plugins)}
+    assert repair.repair_cli_link(host) is None and repair.repair_skill_link(host) is None
+    assert not os.path.lexists(host.link) and not os.path.lexists(host.skill_link)
 
 
 def test_settings_hooks(env, host, tmp_path):
@@ -218,7 +240,7 @@ def test_doctor_fix_flow_and_idempotency(env, host, monkeypatch, capsys):
     rc = doctor.doctor(["--fix"])
     out = capsys.readouterr().out
     assert "FIXED " in out and "closed orphan instance" in out
-    assert "recreated CLI link" in out and "relaunched icon" in out
+    assert "recreated CLI link" in out and "the icon" in out
     assert not os.path.exists(os.path.join(env.data, n))
     assert rc == 1  # the proxy is still down: --fix never starts one
     doctor_env(env, host, monkeypatch, icon_fail=False)
@@ -235,7 +257,7 @@ def test_doctor_fix_instance_only_repairs_that_instance(env, host, monkeypatch, 
     doctor.doctor(["--fix", "--instance", a])
     out = capsys.readouterr().out
     assert os.path.isdir(os.path.join(env.data, b)) and not os.path.exists(os.path.join(env.data, a))
-    assert "recreated CLI link" not in out and "relaunched icon" not in out
+    assert "recreated CLI link" not in out and "the icon" not in out
     assert host.calls["run"] == [] and not os.path.lexists(host.link)
 
 

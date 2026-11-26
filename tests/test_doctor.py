@@ -190,4 +190,4 @@ def test_icono_caido(cli):
     write_fake(cli.bindir, "launchctl", "raise SystemExit(113)\n")
     r = cli.doctor()
     assert r.returncode == 1
-    assert any("icon" in l and "kickstart" in l for l in lines(r, "FAIL")), r.stdout
+    assert any("icon" in l and "doctor --fix" in l for l in lines(r, "FAIL")), r.stdout

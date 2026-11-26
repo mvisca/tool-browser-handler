@@ -129,13 +129,21 @@ class Host:
             return self.j(self.scripts_dir or sysconfig.get_path("scripts"), "browser-handler.exe")
         return self.link
 
+    def venv_python(self):
+        """Python of the venv the launcher uses: the repo's .venv (manual install), then the plugin runtime venv."""
+        sub = ("Scripts", "python.exe") if self.plat == "windows" else ("bin", "python")
+        for venv in (self.j(self.repo, ".venv"), self.j(paths.runtime_dir(self.env, self.plat, self.home), "venv")):
+            if os.path.exists(self.j(venv, *sub)):
+                return self.j(venv, *sub)
+        return None
+
     def python(self):
+        venv = self.venv_python()
         if self.plat == "windows":
-            d = self.scripts_dir or os.path.dirname(sys.executable)
+            d = self.scripts_dir or (self.path.dirname(venv) if venv else os.path.dirname(sys.executable))
             w = self.j(d, "pythonw.exe")  # no console window for the icon
-            return w if os.path.exists(w) else sys.executable
-        venv = self.j(self.repo, ".venv", "bin", "python")
-        return venv if os.path.exists(venv) else sys.executable
+            return w if os.path.exists(w) else (venv or sys.executable)
+        return venv or sys.executable
 
     def has_gi(self):
         if self.gi_ok is not None:
@@ -491,6 +499,25 @@ def install_autostart(host):
         if has_gui(host):
             host.spawn(host.tray_argv())
     return where
+
+
+def ensure_icon(host):
+    """Keeps the icon of this install: rewrites the autostart entry if missing or stale (and relaunches), else
+    starts the icon only if it is not running. Never starts a second one.
+    Returns "installed", "started", "failed" (launchd refused), "no-gui" or None (already running)."""
+    argv, log = host.tray_argv(), host.j(host.state, "menubar.log")
+    if not autostart.matches(argv, log=log, platform=host.plat, env=host.env, home=host.home, winreg=host.winreg):
+        os.makedirs(host.state, exist_ok=True)
+        install_autostart(host)
+        return "installed"
+    if host.plat == "darwin":
+        return "started" if autostart.start(env=host.env, home=host.home, run=host.run) == 0 else "failed"
+    if _tray_pids(host):
+        return None
+    if not has_gui(host):
+        return "no-gui"
+    host.spawn(argv)
+    return "started"
 
 
 # --- commands ---------------------------------------------------------------------------------------
