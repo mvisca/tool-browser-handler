@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "lib"))
 
 from aiohttp import WSMsgType, web  # noqa: E402
 
+from browser_handler import colors  # noqa: E402
 from browser_handler.gate import ActionLog, Gate, Whitelist  # noqa: E402
 from browser_handler.osl import procs  # noqa: E402
 
@@ -41,19 +42,26 @@ OWNER_RE = re.compile(r"\.s(\d+)$")  # session instance: <browser>.s<agent pid>
 OWNER_POLL = float(os.environ.get("BROWSER_HANDLER_OWNER_POLL") or 5)  # s: owner alive and session name
 CLAUDE_SESSIONS = Path(os.environ.get("BROWSER_HANDLER_CLAUDE_SESSIONS") or Path.home() / ".claude/sessions")
 OWNER_PATH = "/_browser-handler/owner"
-# Claude Code session colors (/color) as hex: favicon dot and bar of the session tab
-SESSION_COLORS = {"red": "#e5484d", "orange": "#f76b15", "yellow": "#ffc53d", "green": "#30a46c", "blue": "#0090ff",
-                  "purple": "#8e4ec6", "pink": "#d6409f", "cyan": "#00a2c7"}
-NO_COLOR = "#8b8d98"
 OWNER_HTML = """<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="refresh" content="60">
 <title>{name}</title><link id="fav" rel="icon" href="{icon}"></head>
 <body style="font-family:Arial,sans-serif;margin:0">
 <div id="bar" style="height:10px;background:{hex}"></div><div style="margin:3em">
 <h1 id="n" style="font-family:Arial,sans-serif">{name}</h1>
-<p style="color:#666">Browser of session <b id="n2">{name}</b> · instance {instance} · pid {pid}</p></div>
-<script>setInterval(async()=>{{try{{const r=await fetch("{path}.json");const j=await r.json();
-for(const id of["n","n2"])document.getElementById(id).textContent=j.name;document.title=j.name;
-document.getElementById("bar").style.background=j.hex;document.getElementById("fav").href=j.icon}}catch(e){{}}}},{poll});</script>
+<p style="color:#666">Browser of session <b id="n2">{name}</b> · instance {instance} · pid {pid}</p>
+<p id="next" style="{next_style}">The window takes <b id="real">{real}</b> on the next browser launch</p>
+<p><button id="copy" data-c="{frame}" style="{copy_style}">Copy /color {frame}</button>
+<span id="synced" style="color:#30a46c;{synced_style}">Synced with the session</span>
+<input id="clip" style="position:absolute;left:-9999px" aria-hidden="true"></p></div>
+<script>const $=id=>document.getElementById(id),show=(id,on)=>{{$(id).style.display=on?"":"none"}};
+$("copy").onclick=async()=>{{const t="/color "+$("copy").dataset.c;
+try{{await navigator.clipboard.writeText(t)}}catch(e){{const i=$("clip");i.value=t;i.select();document.execCommand("copy")}}
+$("copy").textContent="Copied /color "+$("copy").dataset.c}};
+setInterval(async()=>{{try{{const r=await fetch("{path}.json");const j=await r.json();
+for(const id of["n","n2"])$(id).textContent=j.name;document.title=j.name;
+$("bar").style.background=j.hex;$("fav").href=j.icon;const f=j.frame_color||"";
+if($("copy").dataset.c!==f){{$("copy").dataset.c=f;$("copy").textContent="Copy /color "+f}}
+show("copy",f&&!j.synced);show("synced",j.synced);show("next",j.color&&f&&!j.synced);$("real").textContent=j.color||""
+}}catch(e){{}}}},{poll});</script>
 </body></html>
 """
 
@@ -280,6 +288,7 @@ class Proxy:
         self.owner_pid = int(m.group(1)) if m else None
         self.session_name = self.read_session_name() if self.owner_pid else None
         self.session_color = self.read_session_color() if self.owner_pid else None
+        self.frame_color = None  # theme color of the session window, fixed at launch
         self.owner_tid = None  # tab 1 with the session name: hidden from clients
         self.hidden_sids = set()
         self.hidden_tids = set()  # the session page and its "tab" target
@@ -299,6 +308,8 @@ class Proxy:
                 pipe_flags = ["--remote-debugging-pipe"]
                 spawn = {"close_fds": False, "start_new_session": True,
                          "preexec_fn": lambda: remap_fds({3: to_r, 4: from_w})}
+            if self.owner_pid:
+                self.apply_theme()
             cmd = browser_cmd(self.args.browser_bin, self.args.profile_dir, self.args.extra, pipe_flags,
                               self.platform)
             with open(STATE / f"{self.instance}.browser.log", "ab") as log:
@@ -353,9 +364,30 @@ class Proxy:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
+    def apply_theme(self):
+        # Chrome reads the theme only at startup: real session color, else a free one recorded in the profile
+        profile = Path(self.args.profile_dir).resolve()
+        live = []
+        for f in (STATE / "instances").glob("*.json"):
+            try:
+                other = Path(json.loads(f.read_text())["profile_dir"]).resolve()
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+            if other.parent == profile.parent and other != profile:
+                live.append(other.name)
+        try:
+            self.frame_color = colors.frame_color(str(profile.parent), profile.name, live, self.session_color)
+            colors.write_theme(str(profile), self.frame_color)
+        except OSError as e:
+            self.frame_color = None
+            print(f"browser-handler-proxy: window theme not written ({e})", file=sys.stderr)
+
     def owner_style(self):
-        hex = SESSION_COLORS.get(self.session_color or "", NO_COLOR)
-        return {"hex": hex, "icon": color_icon(hex)}
+        real = colors.PALETTE.get(self.session_color or "")
+        frame = colors.PALETTE.get(self.frame_color or "")
+        hex = real or frame or colors.NO_COLOR
+        return {"hex": hex, "icon": color_icon(hex), "frame_color": self.frame_color, "frame_hex": frame,
+                "synced": bool(self.frame_color) and self.session_color == self.frame_color}
 
     def read_session_name(self):
         # Claude Code name (/rename); if none, the session folder recorded by the hook
@@ -698,9 +730,15 @@ class Proxy:
     async def owner_page(self, request):
         if not self.owner_pid:
             raise web.HTTPNotFound()
+        st = self.owner_style()
+        frame, synced = st["frame_color"] or "", st["synced"]
+        hide = "display:none"
         return web.Response(content_type="text/html", text=OWNER_HTML.format(
             name=html.escape(self.session_name), instance=html.escape(self.instance), pid=self.owner_pid,
-            path=OWNER_PATH, poll=int(OWNER_POLL * 1000), **self.owner_style()))
+            path=OWNER_PATH, poll=int(OWNER_POLL * 1000), hex=html.escape(st["hex"]), icon=html.escape(st["icon"]),
+            frame=html.escape(frame), real=html.escape(self.session_color or ""),
+            copy_style="" if frame and not synced else hide, synced_style="" if synced else hide,
+            next_style="" if self.session_color and frame and not synced else hide))
 
     async def owner_json(self, request):
         if not self.owner_pid:
