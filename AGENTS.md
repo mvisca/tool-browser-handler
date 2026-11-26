@@ -37,7 +37,8 @@ bash -n install.sh
 
 ## Linux: suite in the `linux-gui` container
 
-Ubuntu 24.04 with chromium, zenity, node and a desktop on `DISPLAY=:1`. Python deps go in a venv inside the
+Ubuntu 24.04 with chromium, zenity, node and a KDE Plasma (X11) desktop on `DISPLAY=:1`; defined in
+`~/code/setup/linux-vm-mv` (`make up`, `make app`). Python deps go in a venv inside the
 copy (nothing system-wide); on Linux the venv uses `--system-site-packages` so the tray sees the system PyGObject.
 
 ```bash
@@ -50,18 +51,21 @@ docker exec -u dev linux-gui rm -rf /home/dev/bh   # remove the copy afterwards
 ```
 
 The automated suite runs in the throwaway copy above and never touches the container's real install. The real
-install (`/home/dev/code/setup/tool-browser-handler`, a git clone, with its `~/.local/bin/browser-handler`,
-`~/.bashrc` wrapper line and `~/.claude/settings.json`) is the manual test environment: update it only for a
-manual check, by bundle (no network):
+install is the manual test environment: browser-handler as a plugin (marketplace `mvisca-tfs` added from the local
+clone `/home/dev/code/setup/tool-browser-handler`, no manual install). Update it only for a manual check, by
+bundle (no network):
 
 ```bash
 git bundle create /tmp/bh.bundle main
 docker cp /tmp/bh.bundle linux-gui:/tmp/bh.bundle
 docker exec -u dev -w /home/dev/code/setup/tool-browser-handler linux-gui bash -c \
-  'git pull --ff-only /tmp/bh.bundle main && ./install.sh'
+  'export PATH=$HOME/.local/bin:$PATH; git pull --ff-only /tmp/bh.bundle main \
+   && claude plugin marketplace update mvisca-tfs \
+   && claude plugin update browser-handler@mvisca-tfs'
 ```
 
-Its desktop is at http://localhost:6080 (noVNC); Claude Code is logged in there, with Terminator and xfce4-terminal.
+Its desktop is at http://localhost:6080 (noVNC); Claude Code is logged in there, with Konsole and Terminator.
+`xdotool` and ImageMagick (`import -window root`) drive and capture it; do not drive it while the user is using it.
 
 ## Windows
 
