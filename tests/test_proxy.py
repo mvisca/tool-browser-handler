@@ -32,7 +32,8 @@ def wait_for(cond, timeout=10.0):
 
 
 class Proxy:
-    def __init__(self, state_dir, tmp_path, env=None, whitelist_extra=None, instance="default", extra=("--extra-flag",)):
+    def __init__(self, state_dir, tmp_path, env=None, whitelist_extra=None, instance="default", extra=("--extra-flag",),
+                 profile=None):
         self.state_dir = state_dir
         self.instance = instance
         self.port = free_port()
@@ -51,7 +52,7 @@ class Proxy:
         self.proc = subprocess.Popen(
             [sys.executable, str(PROXY), "--instance", instance, "--port", str(self.port),
              "--browser-bin", str(TESTS / "fake_browser.py"),
-             "--profile-dir", str(tmp_path / "profile"), "--", *extra],
+             "--profile-dir", str(profile or tmp_path / "profile"), "--", *extra],
             env=e, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **NEW_GROUP,
         )
 
@@ -550,7 +551,7 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
             assert changed == ["NT-2"]
         finally:
             await c.close()
-        assert 'background:#8b8d98' in page   # no /color yet: neutral bar and favicon
+        assert 'background:#e5484d' in page   # no /color yet: bar and favicon in the assigned frame color
         # Revalidation: a /rename and a /color are reflected without restarting
         (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "Renombrada", "sessionId": "sid",
                                                          "cwd": "/tmp/proj"}))
