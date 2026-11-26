@@ -10,7 +10,7 @@ def req(**kw):
     r = {"head": "The assistant wants to run JavaScript on the page",
          "effect": "It can read and change anything you see there.", "details": ["Code: 1+1"],
          "level": "MEDIUM", "level_text": "■■□ Medium control", "always": "5 days",
-         "duration_text": "\"Always\" = 5 days on this site", "browser": "Chrome", "site": "localhost:3000",
+         "browser": "Chrome", "site": "localhost:3000",
          "method": "Runtime.evaluate", "session": "browser-handler", "color": RED}
     r.update(kw)
     return r
@@ -87,7 +87,8 @@ def test_header_and_content_texts():
     t = texts(sc)
     assert "browser-handler" in t and "· Chrome · localhost:3000" in t
     assert " ".join(i["text"] for i in items(sc, tag="head")) == "The assistant wants to run JavaScript on the page"
-    assert "■■□ Medium control" in t and "\"Always\" = 5 days on this site" in t
+    assert "■■□ Medium control" in t and not any("Always" in x for x in t)
+    assert not items(sc, tag="chip_duration")
     assert "Runtime.evaluate" in t and "Code: 1+1" in t
     assert "Auto-deny in 0:45" in t
 
@@ -117,9 +118,14 @@ def test_hit_test_finds_the_button_key():
 
 
 def test_no_always_means_two_buttons():
-    sc = av.scene(req(always=None, duration_text="Asked every time"), "light")
+    sc = av.scene(req(always=None), "light")
     assert [b["key"] for b in items(sc, "button")] == ["N", "Y"]
-    assert "Asked every time" in texts(sc)
+    assert "Asked every time" not in texts(sc)
+
+
+def test_always_button_shows_any_site_scope():
+    assert "5 days" in texts(av.scene(req(), "light"))
+    assert "5 days · any site" in texts(av.scene(req(site=""), "light"))
 
 
 def test_until_removed_label_is_capitalized():
@@ -143,7 +149,7 @@ def _fits(sc, w):
 def test_long_texts_are_clipped_not_overflowing():
     long = req(head="The assistant wants to " + "do a very long thing " * 20, site="a" * 200 + ".example.com",
                session="s" * 120, effect="word " * 200, method="Domain." + "x" * 200,
-               details=["Code: " + "y" * 400], duration_text="\"Always\" = " + "z" * 200)
+               details=["Code: " + "y" * 400])
     sc = av.scene(long, "dark")
     w, h = av.natural_size(long)
     _fits(sc, w)

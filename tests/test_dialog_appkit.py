@@ -12,7 +12,7 @@ from browser_handler.osl import dialog
 
 REQUEST = {"head": "The assistant wants to open a web address", "effect": "It opens example.com.",
            "details": [], "level": "medium", "level_text": "■■□ Medium control", "always": "5 days",
-           "duration_text": "\"Always\" = 5 days on any site", "browser": "Chrome", "site": "example.com",
+           "browser": "Chrome", "site": "example.com",
            "method": "Page.navigate", "session": "my-session", "color": "#d97757"}
 
 

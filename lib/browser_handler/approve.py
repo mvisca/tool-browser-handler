@@ -212,7 +212,6 @@ def request(inst, method, raw="", site=None, env=None):
     """Structured request for the refined dialog (osl.approval_view)."""
     e = explain(inst, method, raw, site)
     days, _ = duration(method, site)
-    where = f"on {site_name(site)}" if site else "on any site"
     browser = inst.split(".", 1)[0]
     name, color = session_identity(inst, env)
     level = e["level"]
@@ -222,7 +221,7 @@ def request(inst, method, raw="", site=None, env=None):
         "level": level,
         "level_text": f"{catalog.MARKS[level]} {level.capitalize()} control" + (
             "" if e["recognized"] else " (unrecognized)"),
-        "always": days, "duration_text": f"\"Always\" = {days} {where}" if days else "Asked every time",
+        "always": days,
         "browser": BROWSER_NAMES.get(browser, browser), "site": site_name(site) if site else "", "method": method,
         "session": name, "color": color,
     }
