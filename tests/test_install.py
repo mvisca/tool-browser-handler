@@ -421,7 +421,7 @@ def test_install_sh_pasa_argumentos_a_setup(tmp_path, home, settings):
 
 def plugins_file(tmp_path, listed=True):
     p = tmp_path / "installed_plugins.json"
-    plugins = {"browser-handler@mvisca-tfs": [{"scope": "user"}]} if listed else {"other@x": [{"scope": "user"}]}
+    plugins = {"browser-handler@mvisca": [{"scope": "user"}]} if listed else {"other@x": [{"scope": "user"}]}
     p.write_text(json.dumps({"version": 2, "plugins": plugins}), encoding="utf-8")
     return p
 

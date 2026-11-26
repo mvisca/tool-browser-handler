@@ -2,7 +2,7 @@
   "name": "browser-handler",
   "version": "0.2.0",
   "description": "Development browser (Chrome, Brave or Chromium) behind a CDP proxy with human approval",
-  "author": { "name": "mvisca-tfs" },
+  "author": { "name": "mvisca" },
   "repository": "https://github.com/mvisca-tfs/tool-browser-handler",
   "mcpServers": {
     "browser-handler": {

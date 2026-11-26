@@ -1,6 +1,6 @@
 {
-  "name": "mvisca-tfs",
-  "owner": { "name": "mvisca-tfs" },
+  "name": "mvisca",
+  "owner": { "name": "mvisca" },
   "plugins": [
     {
       "name": "browser-handler",
