@@ -66,8 +66,11 @@ def test_hooks_use_plugin_root_and_known_commands():
         == set(HOOKS)  # a manual install (setup) registers the same hooks
 
 
-def test_mcp_json():
-    srv = load(".mcp.json")["mcpServers"]["browser-handler"]
+def test_mcp_declared_in_plugin_json():
+    # inline in the manifest, not a root .mcp.json: opened as a project (no plugin) the repo has no project
+    # MCP whose ${CLAUDE_PLUGIN_ROOT} would be empty
+    assert not (REPO / ".mcp.json").exists()
+    srv = load(".claude-plugin/plugin.json")["mcpServers"]["browser-handler"]
     assert srv["command"] == f"{ROOT_VAR}/bin/browser-handler"
     assert srv["args"] == ["mcp-serve"]
     assert srv["args"][0] in cli_commands()
