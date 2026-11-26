@@ -534,10 +534,11 @@ async def test_pestana_de_sesion_con_nombre_oculta_a_clientes(state_dir, tmp_pat
             async with s.get(p.base + "/json/list") as r:
                 lst = await r.json()
         assert '<h1 id="n" style="font-family:Arial,sans-serif">Mi sesión &lt;1&gt;</h1>' in page
-        # The initial one (T1) was closed; the session's (NT-1) is hidden; the work tab (NT-2) remains
-        assert [t["id"] for t in lst] == ["NT-2"]
+        # The initial one (T1) was closed and the session's (NT-1) is hidden: no work tab at launch
+        assert lst == []
         c = await connect(p)
         try:
+            # The first client that lists targets gets a blank page created on demand (NT-2)
             r = await c.call(1, "Target.getTargets")
             assert [t["targetId"] for t in r["result"]["targetInfos"]] == ["NT-2"]
             r = await c.call(2, "Target.closeTarget", {"targetId": "NT-1"})
@@ -591,6 +592,76 @@ async def test_pestana_de_sesion_oculta_tambien_su_target_tab(state_dir, tmp_pat
             assert "reserved tab" in r["error"]["message"]
         finally:
             await c.close()
+    finally:
+        p.stop()
+
+
+def owner_proxy(state_dir, tmp_path, **kw):
+    me = os.getpid()
+    sessions = tmp_path / "claude-sessions"
+    sessions.mkdir(exist_ok=True)
+    (sessions / f"{me}.json").write_text(json.dumps({"pid": me, "name": "S"}))
+    return Proxy(state_dir, tmp_path, instance=f"chrome.s{me}",
+                 env={"BROWSER_HANDLER_CLAUDE_SESSIONS": str(sessions)}, **kw)
+
+
+async def test_pagina_de_trabajo_bajo_demanda_sin_aprobacion(state_dir, tmp_path):
+    # Launch leaves only the session tab; the agent's first listing creates one blank page, without
+    # asking the approver nor logging it, and later listings reuse it
+    p = owner_proxy(state_dir, tmp_path, whitelist_extra=["Target.closeTarget", "Target.createTarget"])
+    try:
+        p.wait_ready()
+        async with aiohttp.ClientSession() as s:
+            async with s.get(p.base + "/json/list") as r:
+                assert await r.json() == []
+        a = await connect(p)
+        try:
+            await a.call(1, "Target.setDiscoverTargets", {"discover": True})
+            created = [e["params"]["targetInfo"]["targetId"] for e in a.events
+                       if e.get("method") == "Target.targetCreated"]
+            assert created == ["NT-2"]
+            r = await a.call(2, "Target.getTargets")
+            assert [t["targetId"] for t in r["result"]["targetInfos"]] == ["NT-2"]
+        finally:
+            await a.close()
+        b = await connect(p)
+        try:
+            r = await b.call(1, "Target.getTargets")
+            assert [t["targetId"] for t in r["result"]["targetInfos"]] == ["NT-2"]
+            # If the agent closes its last page, the next listing gets a new one
+            await b.call(2, "Target.closeTarget", {"targetId": "NT-2"})
+            r = await b.call(3, "Target.getTargets")
+            assert [t["targetId"] for t in r["result"]["targetInfos"]] == ["NT-3"]
+            # new_page still works and the owner tab stays hidden
+            r = await b.call(4, "Target.createTarget", {"url": "about:blank"})
+            assert r["result"]["targetId"] == "NT-4"
+            r = await b.call(5, "Target.getTargets")
+            assert [t["targetId"] for t in r["result"]["targetInfos"]] == ["NT-3", "NT-4"]
+        finally:
+            await b.close()
+        assert p.approver_calls() == []
+        # Only the client's own new_page is in the action log, not the proxy's internal creations
+        assert sum(l.get("method") == "Target.createTarget" for l in p.log_lines()) <= 1
+    finally:
+        p.stop()
+
+
+async def test_sin_pagina_bajo_demanda_si_la_puerta_deniega(state_dir, tmp_path):
+    # Paused: the listing is denied and nothing is created behind the gate's back
+    p = owner_proxy(state_dir, tmp_path)
+    try:
+        p.wait_ready()
+        (state_dir / "paused").write_text("")
+        c = await connect(p)
+        try:
+            r = await c.call(1, "Target.getTargets")
+            assert "error" in r
+        finally:
+            await c.close()
+        (state_dir / "paused").unlink()
+        async with aiohttp.ClientSession() as s:
+            async with s.get(p.base + "/json/list") as r:
+                assert await r.json() == []
     finally:
         p.stop()
 

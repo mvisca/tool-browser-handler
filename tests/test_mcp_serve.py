@@ -263,5 +263,5 @@ def test_status_muestra_el_nombre_de_la_sesion(cli):
     assert cli.wait_instance(f"chrome.s{p.agent_pid}") is not None
     st = json.loads(cli.run("status", "--json").stdout)
     assert [i["session"] for i in st["instances"]] == ["Mi sesión"]
-    # The session's tab doesn't count: only the work tab remains
-    assert [i["tabs"] for i in st["instances"]] == [1]
+    # The session's tab doesn't count, and the work page only appears when the agent lists pages
+    assert [i["tabs"] for i in st["instances"]] == [0]
