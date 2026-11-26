@@ -117,6 +117,7 @@ def mkhost(tmp_path, home, settings):
              "BROWSER_HANDLER_STATE_DIR": str(tmp_path / "state")}
         e.update(env or {})
         kw.setdefault("gi_ok", lambda: True)
+        kw.setdefault("ask", lambda q: False)  # never prompt for the shell wrapper
         h = S.Host(platform=platform, home=home.as_posix(), env=e, run=run, source=FakeSource(procs),
                    kill=killed.append, spawn=spawned.append, sleep=lambda s: None,
                    which=lambda c: "/fake/" + c, **kw)
