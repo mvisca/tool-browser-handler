@@ -305,6 +305,7 @@ class Proxy:
         self.hidden_sids = set()
         self.hidden_tids = set()  # the session page and its "tab" target
         self.discovering = False  # Target.setDiscoverTargets already active on the pipe
+        self.work_page_lock = asyncio.Lock()
 
     # --- Browser and pipe ---
 
@@ -472,18 +473,26 @@ class Proxy:
         return f"pid {self.owner_pid}"
 
     async def setup_owner_tab(self):
-        # Tab 1 = proxy page with the name; created before the work tab, and the initial tabs are closed
+        # The session tab is the only one at launch: the initial tabs are closed and the work page
+        # is created on demand (ensure_work_page)
         try:
             initial = [t["targetId"] for t in (await self.internal("Target.getTargets")).get("targetInfos", [])
                        if t.get("type") == "page"]
             r = await self.internal("Target.createTarget", {"url": self.owner_url()})
             self.owner_tid = r.get("targetId")
             self.hidden_tids.add(self.owner_tid)
-            await self.internal("Target.createTarget", {"url": "about:blank"})
             for tid in initial:
                 await self.internal("Target.closeTarget", {"targetId": tid})
         except (RuntimeError, ConnectionError, asyncio.TimeoutError) as e:
             print(f"browser-handler-proxy: session tab not created ({e})", file=sys.stderr)
+
+    async def ensure_work_page(self):
+        # chrome-devtools-mcp selects the first page it sees on connect and fails page tools with
+        # "No page selected" if there is none: give it a blank one. Internal, so no approval or log.
+        async with self.work_page_lock:
+            infos = (await self.internal("Target.getTargets")).get("targetInfos", [])
+            if not any(t.get("type") == "page" and not self.hidden_target(t) for t in infos):
+                await self.internal("Target.createTarget", {"url": "about:blank"})
 
     async def read_pipe(self, reader):
         try:
@@ -669,6 +678,12 @@ class Proxy:
                 return
             if client.closed:
                 return
+            if self.owner_tid and sid is None and (method == "Target.getTargets" or (
+                    method == "Target.setDiscoverTargets" and params.get("discover"))):
+                try:
+                    await self.ensure_work_page()
+                except (RuntimeError, asyncio.TimeoutError) as e:
+                    print(f"browser-handler-proxy: work page not created ({e})", file=sys.stderr)
             if method == "Target.setDiscoverTargets" and sid is None and params.get("discover"):
                 if self.discovering:
                     # Chrome doesn't repeat targetCreated on the same pipe: announce them to this client
