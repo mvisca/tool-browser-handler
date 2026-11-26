@@ -111,7 +111,22 @@ def test_second_run_is_a_noop_and_fast(tmp_path):
     rc, out = r.go()
     assert time.perf_counter() - t < 1
     assert (rc, out) == (0, [READY])
-    assert r.spawned == [] and r.runs == []
+    assert r.runs == []
+    # only the detached icon check, with the runtime venv's python
+    assert r.spawned == [[str(r.runtime / "venv" / "bin" / "python"), str(r.root / "bin" / "browser-handler"),
+                          "bootstrap", "--icon"]]
+
+
+def test_fast_path_still_ready_when_the_icon_job_cannot_start(tmp_path):
+    r = Rig(tmp_path)
+    r.fresh()
+    d = r.deps()
+
+    def boom(argv, log):
+        raise OSError("no")
+    d.spawn = boom
+    out = []
+    assert bs.bootstrap([], d, out=out.append) == 0 and out == [READY]
 
 
 def test_fast_path_skips_prerequisite_checks(tmp_path):
@@ -136,7 +151,7 @@ def test_moved_plugin_root_repoints_and_relaunches_without_reinstall_message(tmp
     rc, out = r.go()
     assert out == [READY]
     assert (r.runtime / "current").read_text() == str(r.root)
-    assert len(r.spawned) == 1  # the job relaunches the tray and refreshes links; venv and pip are skipped
+    assert len(r.spawned) == 1 and r.spawned[0][-1] == "--job"  # the job relaunches the tray and refreshes links; venv and pip are skipped
     r.job()
     assert [a for a in r.runs if "venv" in a or "pip" in a] == []
     assert r.runs[-1][-2:] == ["bootstrap", "--finish"]
@@ -228,3 +243,64 @@ def test_launcher_prefers_repo_venv_then_runtime_venv(tmp_path):
     _fake_venv(root / ".venv", "REPO")
     r = subprocess.run([os.sys.executable, str(cli), "x"], env=env, capture_output=True, text=True, timeout=30)
     assert r.stdout.strip() == "REPO"
+
+
+# --- icon job (fast path): autostart for this plugin root and the icon running, never a second one
+
+def _icon_rig(tmp_path, platform, procs=None, run_rc=0, env=None):
+    import test_install as ti
+    r = Rig(tmp_path, platform=platform)
+    r.fresh()
+    r.env.update({"BROWSER_HANDLER_LAUNCH_AGENTS": str(tmp_path / "la"),
+                  "BROWSER_HANDLER_AUTOSTART_DIR": str(tmp_path / "xdg")}, **(env or {}))
+    r.calls, r.tray = [], []
+    r.reg = ti.FakeWinreg()
+    r.procs = dict(procs or {})
+
+    def host():
+        from browser_handler.cli.setup import Host
+        return Host(platform=platform, home=str(tmp_path / "home"), env=r.env, repo=str(r.root),
+                    run=lambda argv: r.calls.append(argv) or run_rc, winreg=r.reg,
+                    source=ti.FakeSource(r.procs), spawn=r.tray.append, kill=lambda pid: None,
+                    sleep=lambda s: None)
+    r.icon = lambda: bs.bootstrap(["--icon"], _with_host(r.deps(), host), out=lambda s: None)
+    return r
+
+
+def _with_host(d, factory):
+    d.host = factory
+    return d
+
+
+def test_icon_job_macos_installs_the_launch_agent_with_the_runtime_python(tmp_path):
+    r = _icon_rig(tmp_path, "darwin")
+    assert r.icon() == 0
+    plist = (tmp_path / "la" / "io.github.mvisca.browser-handler-menubar.plist").read_text()
+    assert str(r.runtime / "venv" / "bin" / "python") in plist
+    assert str(r.root / "bin" / "browser-handler-menubar") in plist
+    assert ".venv" not in plist
+    assert not (r.runtime / "icon.lock").exists()
+
+
+def test_icon_job_linux_starts_a_stopped_icon_once(tmp_path):
+    r = _icon_rig(tmp_path, "linux", env={"DISPLAY": ":0"})
+    r.icon()
+    assert len(r.tray) == 1 and (tmp_path / "xdg" / "browser-handler-tray.desktop").exists()
+    r.procs[77] = r.tray[0]
+    r.icon()
+    assert len(r.tray) == 1  # already running: nothing
+
+
+def test_icon_job_windows_registers_the_run_value(tmp_path):
+    r = _icon_rig(tmp_path, "win32")
+    r.icon()
+    assert any(k[-1] == "browser-handler-tray" for k in r.reg.values)
+
+
+def test_icon_job_skips_while_another_holds_the_lock(tmp_path):
+    r = _icon_rig(tmp_path, "linux", env={"DISPLAY": ":0"})
+    (r.runtime / "icon.lock").mkdir()
+    assert r.icon() == 0 and r.tray == []
+    r.now += 120  # stale lock
+    r.icon()
+    assert len(r.tray) == 1

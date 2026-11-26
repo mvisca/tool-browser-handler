@@ -128,7 +128,7 @@ def test_stale_requests(tmp_path):
 ])
 def test_icon_check_linux_windows(capsys, plat, autostart, running, want):
     rep = doctor.Report()
-    doctor.check_icon(rep, plat=plat, autostart=autostart, running=running)
+    doctor.check_icon(rep, plat=plat, autostart=autostart, running=running, plugin=False)
     out = capsys.readouterr().out
     assert out.startswith(want), out
     assert rep.fails == (1 if want.startswith("FAIL") else 0)
@@ -152,3 +152,27 @@ def test_linux_autostart_entry(tmp_path):
     assert not doctor.linux_autostart_entry(env={"XDG_CONFIG_HOME": str(tmp_path / "cfg")})
     (d / "browser-handler-tray.desktop").write_text("[Desktop Entry]\n")
     assert doctor.linux_autostart_entry(env={"XDG_CONFIG_HOME": str(tmp_path / "cfg")})
+
+
+@pytest.mark.parametrize("plat", ["darwin", "linux", "win32"])
+@pytest.mark.parametrize("plugin", [False, True])
+def test_icon_check_points_to_doctor_fix_and_setup_only_without_plugin(capsys, plat, plugin):
+    rep = doctor.Report()
+    doctor.check_icon(rep, plat=plat, autostart=True, running=False, plugin=plugin)
+    out = capsys.readouterr().out
+    assert out.startswith("FAIL  icon stopped → browser-handler doctor --fix") and "icon" in rep.keys
+    assert ("setup" in out) is (not plugin)
+    assert "launchctl" not in out
+
+
+def test_icon_check_macos_without_launch_agent_is_not_installed(capsys):
+    rep = doctor.Report()
+    doctor.check_icon(rep, plat="darwin", autostart=False, running=False, plugin=True)
+    assert capsys.readouterr().out.startswith("FAIL  icon not installed → browser-handler doctor --fix")
+    assert "icon" in rep.keys
+
+
+def test_linux_autostart_entry_honours_the_override(tmp_path):
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "browser-handler-tray.desktop").write_text("")
+    assert doctor.linux_autostart_entry(env={"BROWSER_HANDLER_AUTOSTART_DIR": str(tmp_path / "a")})

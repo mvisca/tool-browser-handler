@@ -142,7 +142,9 @@ repairs, and checks again. One line per repair: `FIXED`, `SKIP` (with the
 reason) or `FAIL`; exit 0 when no `FAIL` remains. Repairs: close orphan
 session instances (owner dead or not a Claude Code session) with no pending
 approvals and release their ports, delete stale logs, recreate the CLI and
-skill links, relaunch the icon (launchd / XDG autostart / HKCU Run). It never
+skill links (manual install only: the plugin ships the skill), reinstall the
+icon autostart if it is missing or stale (launchd / XDG autostart / HKCU Run)
+and start the icon if it is stopped. It never
 resumes a pause, edits the whitelist, removes port entries or cleans named
 profiles; those remain the user's. A second run does nothing.
 

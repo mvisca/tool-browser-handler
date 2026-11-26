@@ -11,8 +11,8 @@ import subprocess
 import sys
 
 from ..osl import browsers as osl_browsers
+from ..osl import autostart as osl_autostart
 from ..osl import platform_key, procs
-from ..osl.autostart import getuid
 from . import instances as inst
 from .common import INST_RE, MENUBAR_LABEL, die, inst_browser, inst_profile, load_config, matches, say
 from .ports_cmd import port_entry
@@ -114,12 +114,24 @@ def tray_running(source=None):
 
 
 def linux_autostart_entry(env=None, home=None):
-    env = os.environ if env is None else env
-    home = home or os.path.expanduser("~")
-    d = os.path.join(env.get("XDG_CONFIG_HOME") or os.path.join(home, ".config"), "autostart")
     try:
-        return any(f.startswith("browser-handler") and f.endswith(".desktop") for f in os.listdir(d))
+        return any(f.startswith("browser-handler") and f.endswith(".desktop")
+                   for f in os.listdir(osl_autostart.xdg_autostart_dir(env, home)))
     except OSError:
+        return False
+
+
+def macos_autostart_entry(env=None, home=None):
+    return os.path.isfile(os.path.join(osl_autostart.launch_agents_dir(env, home), MENUBAR_LABEL + ".plist"))
+
+
+def macos_icon_running():
+    if not shutil.which("launchctl"):
+        return None
+    try:
+        r = subprocess.run(["launchctl", "list", MENUBAR_LABEL], capture_output=True, text=True, timeout=5)
+        return r.returncode == 0 and re.search(r'"PID" *=', r.stdout) is not None
+    except (OSError, subprocess.SubprocessError):
         return False
 
 
@@ -143,38 +155,35 @@ def windows_autostart_entry():
         return False
 
 
-def check_icon(rep, plat=None, autostart=None, running=None):
-    """macOS: the launchd job is running. Linux/Windows: autostart entry + running tray process
-    (on Linux the icon is optional: without an entry, only a WARN)."""
+def check_icon(rep, plat=None, autostart=None, running=None, plugin=None):
+    """Autostart entry (launchd plist / XDG .desktop / HKCU Run) + icon running (macOS: the launchd job has a
+    PID). On Linux the icon is optional: without an entry, only a WARN. The fix is doctor --fix (setup only for a
+    manual install: in plugin mode the bootstrap keeps the icon)."""
     plat = platform_key(plat)
-    if plat == "darwin":
-        if not shutil.which("launchctl"):
-            rep.warn("launchctl missing: icon not checked")
-            return
-        try:
-            r = subprocess.run(["launchctl", "list", MENUBAR_LABEL], capture_output=True, text=True, timeout=5)
-            up = r.returncode == 0 and re.search(r'"PID" *=', r.stdout) is not None
-        except (OSError, subprocess.SubprocessError):
-            up = False
-        if up:
-            rep.ok("icon running")
-        else:
-            rep.fail(f"icon stopped → launchctl kickstart -k gui/{getuid()}/{MENUBAR_LABEL} (or rerun browser-handler setup)", key="icon")
-        return
-    if autostart is None:
-        autostart = linux_autostart_entry() if plat == "linux" else windows_autostart_entry()
+    if plugin is None:
+        from .setup import plugin_installed
+        plugin = plugin_installed()
+    fix = "browser-handler doctor --fix" + ("" if plugin else " (or rerun browser-handler setup)")
     if running is None:
-        running = tray_running()
+        if plat == "darwin":
+            running = macos_icon_running()
+            if running is None:
+                rep.warn("launchctl missing: icon not checked")
+                return
+        else:
+            running = tray_running()
+    if autostart is None:
+        autostart = {"darwin": macos_autostart_entry, "linux": linux_autostart_entry}.get(
+            plat, windows_autostart_entry)()
     if running:
         rep.ok("icon running")
     elif not autostart:
-        msg = "icon not installed → browser-handler setup"
         if plat == "linux":
-            rep.warn(msg + " (optional: everything else works without a tray)")
+            rep.warn(f"icon not installed → {fix} (optional: everything else works without a tray)")
         else:
-            rep.fail(msg)
+            rep.fail(f"icon not installed → {fix}", key="icon")
     else:
-        rep.fail("icon stopped → start browser-handler-tray (or rerun browser-handler setup)", key="icon")
+        rep.fail(f"icon stopped → {fix}", key="icon")
 
 
 def doctor(args):
