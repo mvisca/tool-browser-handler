@@ -15,7 +15,8 @@ Development browser with its own profile (without the user's accounts or passwor
 - If there are no `mcp__browser-handler__*` tools:
   1. `browser-handler mcp on <project root>`, without `--instance` (the recommended way). It asks for permission: it is `ask`.
   2. Tell the user: the server is loaded in the next Claude Code session in that project (or try `/mcp` to reconnect). There is no way to load it in the current session without that.
-- **No browser chosen:** if the session-start context, `doctor` or an error says "the development browser has not been chosen", ask the user which one to use, listing the installed ones and the recommended one from that message (it avoids the user's habitual browser). Then `browser-handler use <browser>` and ask the user to reconnect the server with `/mcp` (or open a new session). With no Chromium-based browser installed, tell the user that Chrome, Brave or Chromium is needed and offer to install one in the way that fits their OS; do not install without asking.
+- **Browser picked automatically:** on the first run, with no browser chosen, browser-handler takes the recommended one (installed, not the user's habitual browser) and the context says "no development browser was chosen, so it picked …". Tell the user once which one and that `/browser-handler:use <browser>` changes it (`/browser-handler:use` alone lists the installed ones).
+- **No browser chosen:** if the session-start context, `doctor` or an error says "the development browser has not been chosen" (e.g. the chosen one was uninstalled), ask the user which one to use, listing the installed ones and the recommended one from that message (it avoids the user's habitual browser). Then `/browser-handler:use <browser>` (or `browser-handler use <browser>` with a manual install) and ask the user to reconnect the server with `/mcp` (or open a new session). With no Chromium-based browser installed, tell the user that Chrome, Brave or Chromium is needed and offer to install one in the way that fits their OS; do not install without asking.
 - Status: `browser-handler status` (instances, ports, pause, pending approvals). Diagnostics: `browser-handler doctor` (section 4).
 
 ## 2. Choose the mode
@@ -75,7 +76,7 @@ Paths per OS (`BROWSER_HANDLER_STATE_DIR` / `BROWSER_HANDLER_DATA_DIR` override 
 | Symptom | Action | Expected |
 |---|---|---|
 | No `mcp__browser-handler__*` tools | Section 1: `browser-handler mcp on <project root>`, then `/mcp` *(user)* | Tools appear after reconnecting or in the next session |
-| "the development browser has not been chosen" (session start, `doctor`, tool error) | Ask the user, offering the installed browsers and the recommended one from the message; `browser-handler use <browser>`; `/mcp` *(user)* | `browser-handler use` shows it as default; tools work after reconnecting |
+| "the development browser has not been chosen" (session start, `doctor`, tool error) | Ask the user, offering the installed browsers and the recommended one from the message; `/browser-handler:use <browser>` (or `browser-handler use <browser>`); `/mcp` *(user)* | `browser-handler use` shows it as default; tools work after reconnecting |
 | No Chromium-based browser installed | Tell the user Chrome, Brave or Chromium is needed; offer to install one the way their OS does it (package manager, official installer); never install without asking | `browser-handler use` lists it as installed |
 | `npx` missing | Tell the user Node.js (with `npx`) is needed; offer to install it the way their OS does it | `doctor`: `OK npx available` |
 | Tool timeout or connection error | `browser-handler doctor`, then follow its `FAIL … →` action; if a safe repair applies, `browser-handler doctor --fix` | All `OK` |

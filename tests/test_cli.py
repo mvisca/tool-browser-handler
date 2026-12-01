@@ -593,11 +593,16 @@ def test_eleccion_de_navegador(cli):
     assert "recommended: brave (chrome is the user's usual browser" in r.stderr
     d = json.loads(cli.run("status", "--json").stdout)
     assert (d["default"], d["recommended"], d["habitual"], d["installed"]) == ("", "brave", "chrome", ["chrome", "brave"])
-    env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
-    out = subprocess.run(cli_argv("session-start"), env=env, input='{"session_id": "abc", "cwd": "/tmp"}',
-                         capture_output=True, encoding="utf-8", errors="replace", timeout=30).stdout
-    assert "the development browser has not been chosen" in out
     assert "doctor" in cli.run("doctor").stdout and "FAIL  the development browser has not been chosen" in cli.run("doctor").stdout
+    # The session-start hook picks the recommended one and tells the agent once how to change it
+    env = dict(cli.env, BROWSER_HANDLER_TEST_AGENT=str(os.getpid()))
+    hook = lambda sid: subprocess.run(cli_argv("session-start"), env=env,  # noqa: E731
+                                      input=f'{{"session_id": "{sid}", "cwd": "/tmp"}}', capture_output=True,
+                                      encoding="utf-8", errors="replace", timeout=30).stdout
+    out = hook("abc")
+    assert "picked brave as the development browser" in out and "/browser-handler:use" in out
+    assert "picked" not in hook("abd")
+    assert "default: brave" in cli.run("use").stdout
 
     assert "is not installed" in cli.run("use", "chromium").stderr
     cli.run("use", "brave", check=True)

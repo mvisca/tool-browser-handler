@@ -107,8 +107,28 @@ def session_start(args, cfg=None, stdin=None, source=None):
     prune_logs(cfg)
     if _no_default(cfg):
         from . import instances as inst
-        say(inst.choose_msg(cfg))  # hook stdout: agent context
+        if not _auto_choose(cfg):
+            say(inst.choose_msg(cfg))  # hook stdout: agent context
+    _pick_notice(cfg)
     return 0
+
+
+def _auto_choose(cfg):
+    from . import instances as inst
+    try:
+        return inst.auto_choose(cfg)
+    except (OSError, SystemExit):
+        return None
+
+
+def _pick_notice(cfg):
+    """Relays once the automatic browser pick (by this hook or by mcp-serve) to the agent context."""
+    if not os.path.exists(os.path.join(cfg.state_dir, "browser-picked")):
+        return  # cheap check: the prompt hook runs on every turn
+    from . import instances as inst
+    notice = inst.take_pick_notice(cfg)
+    if notice:
+        say(notice)
 
 
 def spawn_reap(cfg, apid):
@@ -170,6 +190,7 @@ def user_prompt(args, cfg=None, stdin=None, source=None):
     if found:
         from . import restart
         restart.set_activity(cfg, found[0], "busy")
+    _pick_notice(cfg)
     return 0
 
 

@@ -25,6 +25,10 @@ _GONE = (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess, OSErro
 
 # --- default browser
 
+# the plugin command works without browser-handler on PATH; the CLI form for a manual install
+USE_HINT = "/browser-handler:use <browser> (or browser-handler use <browser>)"
+PICKED_FILE = "browser-picked"
+
 def installed(cfg=None):
     return osl_browsers.installed_browsers()
 
@@ -66,7 +70,7 @@ def choose_msg(cfg):
     inst = installed(cfg)
     if not inst:
         return ("no Chromium-based browser installed (Chrome, Brave or Chromium): install one and choose it "
-                "with browser-handler use <browser>")
+                f"with {USE_HINT}")
     rec, hab, saved = recommended_browser(cfg), habitual_browser(cfg), saved_browser(cfg)
     note = ""
     if hab in ("", "other"):
@@ -76,8 +80,49 @@ def choose_msg(cfg):
     else:
         note = f" ({hab} is the user's usual browser: better not to mix them)"
     gone = f" ({saved} is no longer installed)" if saved else ""
-    return (f"the development browser has not been chosen{gone}: ask the user and run browser-handler use "
-            f"<browser> · installed: {', '.join(inst)} · recommended: {rec}{note}")
+    return (f"the development browser has not been chosen{gone}: ask the user and run {USE_HINT} "
+            f"· installed: {', '.join(inst)} · recommended: {rec}{note}")
+
+
+def _picked_file(cfg):
+    return os.path.join(cfg.state_dir, PICKED_FILE)
+
+
+def picked_msg(cfg, b):
+    """Told to the agent once when no browser was chosen and the recommended one was taken."""
+    hab = habitual_browser(cfg)
+    why = f"not {hab}, the user's usual browser" if hab not in ("", "other", b) else "recommended"
+    return (f"no development browser was chosen, so it picked {b} as the development browser ({why}; "
+            f"installed: {', '.join(installed(cfg))}): tell the user once; to change it: {USE_HINT}")
+
+
+def auto_choose(cfg):
+    """The default browser; with no choice at all, records the recommended one (as `use` would) and leaves a
+    one-time notice for the agent. None if nothing is installed or the chosen one is gone."""
+    b = default_browser(cfg)
+    if b or saved_browser(cfg):
+        return b
+    b = recommended_browser(cfg)
+    if not b:
+        return None
+    os.makedirs(cfg.state_dir, exist_ok=True)
+    with open(cfg.default_file, "w") as f:
+        f.write(b + "\n")
+    with open(_picked_file(cfg), "w") as f:
+        f.write(b + "\n")
+    return b
+
+
+def take_pick_notice(cfg):
+    """The pending notice of an automatic pick, once (removing the marker is the claim)."""
+    path = _picked_file(cfg)
+    try:
+        with open(path) as f:
+            b = f.read().strip()
+        os.remove(path)
+    except OSError:
+        return ""
+    return picked_msg(cfg, b) if b else ""
 
 
 # --- instances
@@ -435,6 +480,8 @@ def use(args):
     os.makedirs(cfg.state_dir, exist_ok=True)
     with open(cfg.default_file, "w") as f:
         f.write(b + "\n")
+    with contextlib.suppress(OSError):
+        os.remove(_picked_file(cfg))  # an explicit choice supersedes the automatic one
     say(f"default: {b}")
     return 0
 

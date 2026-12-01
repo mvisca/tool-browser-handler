@@ -72,6 +72,20 @@ def stubs(monkeypatch):
     inst.stop_one = stop_one
     inst.default_browser = lambda cfg: st.default
     inst.choose_msg = lambda cfg: "the development browser has not been chosen: ask the user"
+    st.pick = None  # what auto_choose picks when there is no default (None: nothing installed)
+    st.notice = ""
+
+    def auto_choose(cfg):
+        if not st.default and st.pick:
+            st.default, st.notice = st.pick, f"browser-handler picked {st.pick}"
+            write(os.path.join(cfg.state_dir, "browser-picked"), st.pick + "\n")
+        return st.default or None
+    inst.auto_choose = auto_choose
+
+    def take_pick_notice(cfg):
+        n, st.notice = st.notice, ""
+        return n
+    inst.take_pick_notice = take_pick_notice
     inst.stop = lambda args: calls.append(("stop", tuple(args)))
     inst.clean = lambda args: calls.append(("clean", tuple(args)))
     ports = types.ModuleType("browser_handler.cli.ports_cmd")
@@ -224,6 +238,30 @@ def test_session_start_registers_and_replaces_same_agent(cfg, stubs, capsys, mon
     assert "the development browser has not been chosen" in capsys.readouterr().out
     with open(os.path.join(cfg.sessions, "abc-2")) as f:
         assert f.read() == f"{os.getppid()} claude {os.getcwd()}\n"
+
+
+def test_session_start_picks_recommended_and_says_so_once(cfg, stubs, capsys, monkeypatch):
+    monkeypatch.setenv("BROWSER_HANDLER_TEST_AGENT", str(os.getppid()))
+    stubs.default, stubs.pick = "", "brave"
+    hooks.session_start([], cfg=cfg, stdin='{"session_id": "pick-1"}')
+    out = capsys.readouterr().out
+    assert "browser-handler picked brave" in out and "has not been chosen" not in out
+    hooks.session_start([], cfg=cfg, stdin='{"session_id": "pick-2"}')
+    assert capsys.readouterr().out == ""
+
+
+def test_user_prompt_relays_a_pick_made_by_mcp_serve(cfg, stubs, capsys, monkeypatch):
+    # mcp-serve picked the browser after the session-start hook ran: the first prompt carries the notice
+    monkeypatch.setenv("BROWSER_HANDLER_TEST_AGENT", "")
+    hooks.user_prompt([], cfg=cfg, stdin="{}")
+    assert capsys.readouterr().out == ""
+    with open(os.path.join(cfg.state_dir, "browser-picked"), "w") as f:
+        f.write("brave\n")
+    stubs.notice = "browser-handler picked brave"
+    hooks.user_prompt([], cfg=cfg, stdin="{}")
+    assert "browser-handler picked brave" in capsys.readouterr().out
+    hooks.user_prompt([], cfg=cfg, stdin="{}")
+    assert capsys.readouterr().out == ""
 
 
 def test_session_start_ignores_bad_id_and_no_agent(cfg, stubs, monkeypatch):

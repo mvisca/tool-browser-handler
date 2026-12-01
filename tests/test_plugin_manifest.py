@@ -101,3 +101,21 @@ def test_color_command():
     assert "restart-session" in cli_commands()
     from browser_handler.cli.setup import RULES
     assert "restart-session" in RULES["allow"]
+
+
+def test_use_command():
+    # /browser-handler:use chooses the development browser with a plugin-only install (no browser-handler on PATH)
+    text = (REPO / "commands" / "use.md").read_text(encoding="utf-8")
+    m = re.match(r"---\n(.*?)\n---\n(.*)", text, re.S)
+    assert m, "frontmatter"
+    front = dict(line.split(":", 1) for line in m.group(1).splitlines() if ":" in line)
+    assert front["description"].strip() and front["argument-hint"].strip()
+    tools = front["allowed-tools"]
+    assert "Bash(browser-handler use" in tools
+    assert f'Bash("{ROOT_VAR}/bin/browser-handler" use' in tools
+    body = m.group(2)
+    assert f'"{ROOT_VAR}/bin/browser-handler" use $ARGUMENTS' in body
+    assert "browser-handler use $ARGUMENTS" in body
+    assert "use" in cli_commands()
+    from browser_handler.cli.instances import choose_msg, picked_msg  # the messages point to the command
+    assert "/browser-handler:use" in picked_msg(None, "brave")
